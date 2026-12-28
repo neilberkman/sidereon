@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "elements.from_state_moon",
+  "feature": "elements.classical",
+  "title": "A stated gravitational parameter takes effect.",
+  "call": "elements.from_state",
+  "input": {
+    "position_km": [
+      -2951.25650833239,
+      3517.1705464721726,
+      5471.746022278414
+    ],
+    "velocity_km_s": [
+      -0.6792619747017836,
+      -0.5112147186667269,
+      0.0536384297191177
+    ]
+  },
+  "options": {
+    "mu_km3_s2": 4902.8
+  },
+  "expect": {
+    "values": {
+      "semi_latus_rectum_km": "f64:40bd4bfffffffffd",
+      "semi_major_axis_km": "f64:40bd97c1f07c1f05",
+      "eccentricity": "f64:3fb9999999999992",
+      "inclination_rad": "f64:3febecde5da115a9",
+      "right_ascension_rad": "f64:3fe657184ae74486",
+      "argument_of_perigee_rad": "f64:3fe0c152382d7351",
+      "true_anomaly_rad": "f64:3ff0c152382d736f"
+    }
+  }
+}

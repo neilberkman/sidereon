@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "geodesic.inverse_jfk_lhr",
+  "feature": "geodesic.inverse",
+  "title": "Distance and azimuths between two airports.",
+  "call": "geodesic.inverse",
+  "input": {
+    "latitude_1_deg": 40.6,
+    "longitude_1_deg": -73.8,
+    "latitude_2_deg": 51.6,
+    "longitude_2_deg": -0.5
+  },
+  "expect": {
+    "values": {
+      "distance_m": "f64:41552da3d99ed23c",
+      "azimuth_1_deg": "f64:40499974fe3ac01a",
+      "azimuth_2_deg": "f64:405af497fd72e96f"
+    }
+  }
+}

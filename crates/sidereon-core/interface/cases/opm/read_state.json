@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "opm.read_state",
+  "feature": "opm.read",
+  "title": "State, mass and maneuvers of an orbit parameter message.",
+  "call": "opm.read",
+  "input": {
+    "message": {
+      "text": "CCSDS_OPM_VERS = 2.0\nCREATION_DATE = 2026-06-28T12:30:00\nORIGINATOR = TEST\nOBJECT_NAME = SAT B\nOBJECT_ID = 2026-045A\nCENTER_NAME = EARTH\nREF_FRAME = EME2000\nTIME_SYSTEM = UTC\nEPOCH = 2026-06-28T12:00:00.000\nX = 6878.137 [km]\nY = -120.25 [km]\nZ = 410.75 [km]\nX_DOT = 0.125 [km/s]\nY_DOT = 7.612 [km/s]\nZ_DOT = 1.034 [km/s]\nMASS = 425.0 [kg]\nSOLAR_RAD_AREA = 9.5 [m**2]\nSOLAR_RAD_COEFF = 1.21\nDRAG_AREA = 7.2 [m**2]\nDRAG_COEFF = 2.2\nMAN_EPOCH_IGNITION = 2026-06-28T12:15:00.000\nMAN_DURATION = 12.5 [s]\nMAN_DELTA_MASS = -0.42 [kg]\nMAN_REF_FRAME = TNW\nMAN_DV_1 = 0.0005 [km/s]\nMAN_DV_2 = 0.001 [km/s]\nMAN_DV_3 = 0 [km/s]\n"
+    }
+  },
+  "expect": {
+    "values": {
+      "object_id": "2026-045A",
+      "ref_frame": "EME2000",
+      "time_system": "UTC",
+      "epoch": "2026-06-28T12:00:00.000",
+      "position_km": [
+        "f64:40bade23126e978d",
+        "f64:c05e100000000000",
+        "f64:4079ac0000000000"
+      ],
+      "velocity_km_s": [
+        "f64:3fc0000000000000",
+        "f64:401e72b020c49ba6",
+        "f64:3ff08b4395810625"
+      ],
+      "mass_kg": "f64:407a900000000000",
+      "maneuver_count": 1
+    }
+  }
+}

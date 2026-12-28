@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "time.from_week_tow_not_finite",
+  "feature": "time.gnss_week",
+  "title": "A time of week that is not a number is refused.",
+  "call": "time.from_gnss_week",
+  "input": {
+    "scale": "GPST",
+    "week": 2111,
+    "time_of_week_s": "f64:7ff8000000000000"
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "time_of_week_s"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "id": "dop.line_not_unit",
+  "feature": "dop.from_line_of_sight",
+  "title": "A line of sight that is not a unit vector is refused.",
+  "call": "dop.from_line_of_sight",
+  "input": {
+    "lines_of_sight": [
+      [
+        2.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ],
+      [
+        0.0,
+        0.8660254037844386,
+        -0.5
+      ],
+      [
+        0.0,
+        -0.8660254037844386,
+        -0.5
+      ]
+    ],
+    "weights": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "latitude_deg": 0.0,
+    "longitude_deg": 0.0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "lines_of_sight"
+    }
+  }
+}

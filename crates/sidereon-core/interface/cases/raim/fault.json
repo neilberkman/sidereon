@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "id": "raim.fault",
+  "feature": "raim.check",
+  "title": "A large residual is a fault, and its satellite is named.",
+  "call": "raim.check",
+  "input": {
+    "satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06"
+    ],
+    "residuals_m": [
+      1.0,
+      -1.0,
+      9.0,
+      -2.0,
+      1.0,
+      -1.0
+    ]
+  },
+  "options": {
+    "weights": "unit"
+  },
+  "expect": {
+    "values": {
+      "fault_detected": true,
+      "test_statistic": "f64:4056400000000000",
+      "threshold": "f64:402ba18a998fffa0",
+      "degrees_of_freedom": 2,
+      "testable": true,
+      "worst_satellite": "G03"
+    }
+  }
+}

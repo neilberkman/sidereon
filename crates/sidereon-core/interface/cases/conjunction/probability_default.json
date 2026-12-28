@@ -1,0 +1,76 @@
+{
+  "format": 1,
+  "id": "conjunction.probability_default",
+  "feature": "conjunction.collision_probability",
+  "title": "The collision probability with the default method.",
+  "call": "conjunction.collision_probability",
+  "input": {
+    "object_1": {
+      "position_km": [
+        7000.0,
+        0.0,
+        0.0
+      ],
+      "velocity_km_s": [
+        0.0,
+        7.5,
+        0.0
+      ],
+      "covariance_km2": [
+        [
+          0.010000000000000002,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.010000000000000002,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.010000000000000002
+        ]
+      ]
+    },
+    "object_2": {
+      "position_km": [
+        7000.2,
+        0.0,
+        0.0
+      ],
+      "velocity_km_s": [
+        0.0,
+        0.0,
+        7.5
+      ],
+      "covariance_km2": [
+        [
+          0.010000000000000002,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.010000000000000002,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.010000000000000002
+        ]
+      ]
+    },
+    "hard_body_radius_km": 0.02
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "probability": "f64:3f6e22f843425707",
+      "miss_distance_km": "f64:3fc999999999999a",
+      "relative_speed_km_s": "f64:402536948017480f"
+    }
+  }
+}

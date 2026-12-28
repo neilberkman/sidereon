@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "time.scales_no_leap_second",
+  "feature": "time.scales",
+  "title": "Second 60 on a day without a leap second is refused.",
+  "call": "time.scales",
+  "input": {
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2020,
+        6,
+        30,
+        23,
+        59
+      ],
+      "second": 60.0
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "time"
+    }
+  }
+}

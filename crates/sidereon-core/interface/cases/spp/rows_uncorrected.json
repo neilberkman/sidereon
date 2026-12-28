@@ -1,0 +1,131 @@
+{
+  "format": 1,
+  "id": "spp.rows_uncorrected",
+  "feature": "spp.solve_rows",
+  "title": "With both corrections off nothing is corrected.",
+  "call": "spp.solve_rows",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "pseudorange_m": 25847357.745
+      },
+      {
+        "satellite": "G05",
+        "pseudorange_m": 20947300.931
+      },
+      {
+        "satellite": "G07",
+        "pseudorange_m": 21777182.297
+      },
+      {
+        "satellite": "G08",
+        "pseudorange_m": 24985914.282
+      },
+      {
+        "satellite": "G09",
+        "pseudorange_m": 24545460.88
+      },
+      {
+        "satellite": "G13",
+        "pseudorange_m": 21695570.939
+      },
+      {
+        "satellite": "G15",
+        "pseudorange_m": 24050353.947
+      },
+      {
+        "satellite": "G18",
+        "pseudorange_m": 24140002.29
+      },
+      {
+        "satellite": "G21",
+        "pseudorange_m": 26293032.534
+      },
+      {
+        "satellite": "G27",
+        "pseudorange_m": 24755349.228
+      },
+      {
+        "satellite": "G28",
+        "pseudorange_m": 23440614.175
+      },
+      {
+        "satellite": "G30",
+        "pseudorange_m": 20621361.127
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "ionosphere": false,
+    "troposphere": false,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b54505d09d2dc",
+        "f64:412040dc57c9cf41",
+        "f64:4153f61fb4ac724a"
+      ],
+      "clock_s": "f64:3f3f859012ea8adf",
+      "latitude_longitude_rad": [
+        "f64:3feefe531df3ec56",
+        "f64:3fc2e487cb52452f"
+      ],
+      "height_m": "f64:405265507abd0000",
+      "used_satellites": [
+        "G05",
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30"
+      ],
+      "rejected_satellites": [
+        "G02",
+        "G08",
+        "G21"
+      ],
+      "residuals_m": [
+        "f64:3fea15281a000000",
+        "f64:bff57cf230000000",
+        "f64:bfe4244c12000000",
+        "f64:bfe8d75fb4000000",
+        "f64:3fd55c905c000000",
+        "f64:bfee2f1976000000",
+        "f64:3ffa576dad000000",
+        "f64:3fa05e6460000000",
+        "f64:3fed999e2a000000"
+      ],
+      "residual_rms_m": "f64:3fee3c6580a27dfe",
+      "gdop": "f64:3ffb353824c5c21e",
+      "pdop": "f64:3ff887e0481a85a7",
+      "converged": true,
+      "ionosphere_applied": false,
+      "troposphere_applied": false,
+      "redundancy": 5
+    }
+  }
+}

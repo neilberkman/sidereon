@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "id": "elements.from_state_ellipse",
+  "feature": "elements.classical",
+  "title": "Classical elements of an elliptical orbit.",
+  "call": "elements.from_state",
+  "input": {
+    "position_km": [
+      -2951.25650833239,
+      3517.1705464721726,
+      5471.746022278414
+    ],
+    "velocity_km_s": [
+      -6.124689867705397,
+      -4.609461038967454,
+      0.4836407148575299
+    ]
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "semi_latus_rectum_km": "f64:40bd4bfffffffffc",
+      "semi_major_axis_km": "f64:40bd97c1f07c1f03",
+      "eccentricity": "f64:3fb9999999999985",
+      "inclination_rad": "f64:3febecde5da115a9",
+      "right_ascension_rad": "f64:3fe657184ae74487",
+      "argument_of_perigee_rad": "f64:3fe0c152382d7347",
+      "true_anomaly_rad": "f64:3ff0c152382d7374"
+    }
+  }
+}

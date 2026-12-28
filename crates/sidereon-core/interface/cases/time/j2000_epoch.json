@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "id": "time.j2000_epoch",
+  "feature": "time.j2000",
+  "title": "The reference epoch is noon on 2000-01-01.",
+  "call": "time.j2000_seconds",
+  "input": {
+    "time": {
+      "scale": "TT",
+      "civil": [
+        2000,
+        1,
+        1,
+        12,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "values": {
+      "j2000_s": "f64:0000000000000000"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "id": "time.iso_write_too_many_digits",
+  "feature": "time.iso8601",
+  "title": "More fractional digits than a text can state are refused.",
+  "call": "time.format_iso8601",
+  "input": {
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2020,
+        6,
+        25,
+        9,
+        0
+      ],
+      "second": 0.0
+    },
+    "fractional_digits": 200
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "fractional_digits"
+    }
+  }
+}

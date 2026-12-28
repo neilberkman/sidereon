@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "id": "static.two_satellites",
+  "feature": "static.solve",
+  "title": "Two epochs of two satellites do not determine a position.",
+  "call": "static.solve",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epochs": [
+      {
+        "time": {
+          "scale": "GPST",
+          "civil": [
+            2020,
+            6,
+            25,
+            0,
+            0
+          ],
+          "second": 0.0
+        },
+        "observations": [
+          {
+            "satellite": "G02",
+            "pseudorange_m": 25847357.745
+          },
+          {
+            "satellite": "G05",
+            "pseudorange_m": 20947300.931
+          }
+        ]
+      },
+      {
+        "time": {
+          "scale": "GPST",
+          "civil": [
+            2020,
+            6,
+            25,
+            0,
+            0
+          ],
+          "second": 30.0
+        },
+        "observations": [
+          {
+            "satellite": "G02",
+            "pseudorange_m": 25865198.942
+          },
+          {
+            "satellite": "G05",
+            "pseudorange_m": 20953278.537
+          }
+        ]
+      }
+    ]
+  },
+  "options": {
+    "ionosphere": true,
+    "troposphere": true,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "expect": {
+    "error": {
+      "kind": "no_solution"
+    }
+  }
+}

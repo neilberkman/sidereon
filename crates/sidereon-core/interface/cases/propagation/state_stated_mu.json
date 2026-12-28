@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "id": "propagation.state_stated_mu",
+  "feature": "propagation.state",
+  "title": "A stated gravitational parameter takes effect.",
+  "call": "propagation.state",
+  "input": {
+    "epoch_tdb_j2000_s": 646315200.0,
+    "position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_km_s": [
+      0.0,
+      3.7730266450537706,
+      0.0
+    ],
+    "times_tdb_j2000_s": [
+      646318114.2583189
+    ]
+  },
+  "options": {
+    "mu_km3_s2": 99650.11045
+  },
+  "expect": {
+    "values": {
+      "positions_km": [
+        [
+          "f64:becfbfedd2f1a9fc",
+          "f64:40bb5800000001f5",
+          "f64:0000000000000000"
+        ]
+      ],
+      "velocities_km_s": [
+        [
+          "f64:c00e2f2897fb8827",
+          "f64:be2185905a1cac08",
+          "f64:0000000000000000"
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "time.offset_glonasst_utc",
+  "feature": "time.scale_offsets",
+  "title": "GLONASS time is three hours ahead of UTC.",
+  "call": "time.scale_offset",
+  "input": {
+    "from": "GLONASST",
+    "to": "UTC",
+    "utc_julian_date": 2459025.5
+  },
+  "expect": {
+    "values": {
+      "offset_s": "f64:c0c5180000000000"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "omm.without_eccentricity",
+  "feature": "omm.read",
+  "title": "A message without the eccentricity is refused.",
+  "call": "omm.read",
+  "input": {
+    "message": {
+      "text": "CCSDS_OMM_VERS = 2.0\nCREATION_DATE  = \nORIGINATOR     = \n\nOBJECT_NAME    = ISS (ZARYA)\nOBJECT_ID      = 1998-067A\nCENTER_NAME    = EARTH\nREF_FRAME      = TEME\nTIME_SYSTEM    = UTC\nMEAN_ELEMENT_THEORY = SGP/SGP4\n\nEPOCH          = 2026-06-17T04:32:52.099296\nMEAN_MOTION    = 15.49273435\nINCLINATION    = 51.6332\nRA_OF_ASC_NODE = 300.0813\nARG_OF_PERICENTER = 195.1146\nMEAN_ANOMALY   = 164.9702\n\nEPHEMERIS_TYPE = 0\nCLASSIFICATION_TYPE = U\nNORAD_CAT_ID   = 25544\nELEMENT_SET_NO = 999\nREV_AT_EPOCH   = 57175\nBSTAR          = .17172E-3\nMEAN_MOTION_DOT = .9113E-4\nMEAN_MOTION_DDOT = 0\n\n"
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

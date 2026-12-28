@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "id": "dop.weights_scale",
+  "feature": "dop.from_line_of_sight",
+  "title": "Weights of 4 halve every value.",
+  "call": "dop.from_line_of_sight",
+  "input": {
+    "lines_of_sight": [
+      [
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ],
+      [
+        0.0,
+        0.8660254037844386,
+        -0.5
+      ],
+      [
+        0.0,
+        -0.8660254037844386,
+        -0.5
+      ]
+    ],
+    "weights": [
+      4.0,
+      4.0,
+      4.0,
+      4.0
+    ],
+    "latitude_deg": 0.0,
+    "longitude_deg": 0.0
+  },
+  "expect": {
+    "values": {
+      "gdop": "f64:3febb67ae8584caa",
+      "pdop": "f64:3fea20bd700c2c3e",
+      "hdop": "f64:3fe279a74590331d",
+      "vdop": "f64:3fe279a74590331c",
+      "tdop": "f64:3fd279a74590331c"
+    }
+  }
+}

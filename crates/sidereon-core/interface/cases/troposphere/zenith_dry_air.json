@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "troposphere.zenith_dry_air",
+  "feature": "troposphere.zenith_delay",
+  "title": "Dry air has no wet delay.",
+  "call": "troposphere.zenith_delay",
+  "input": {
+    "latitude_deg": 45.0,
+    "longitude_deg": 0.0,
+    "height_m": 0.0,
+    "pressure_hpa": 1013.25,
+    "temperature_k": 288.15,
+    "relative_humidity": 0.0
+  },
+  "expect": {
+    "values": {
+      "dry_m": "f64:400274ab6dd773ef",
+      "wet_m": "f64:0000000000000000"
+    }
+  }
+}

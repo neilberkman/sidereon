@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "geodetic.from_itrf_equator",
+  "feature": "geodetic.from_itrf",
+  "title": "A point 100 m above the equator.",
+  "call": "geodetic.from_itrf",
+  "input": {
+    "position_m": [
+      6378237.0,
+      0.0,
+      0.0
+    ]
+  },
+  "expect": {
+    "values": {
+      "latitude_rad": "f64:0000000000000000",
+      "longitude_rad": "f64:0000000000000000",
+      "height_m": "f64:4058ffffffffa6b0"
+    }
+  }
+}

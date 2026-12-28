@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "raim.chi2_probability_one",
+  "feature": "raim.chi2_inv",
+  "title": "The probability 1 has no quantile.",
+  "call": "raim.chi2_inv",
+  "input": {
+    "probability": 1.0,
+    "degrees_of_freedom": 2
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

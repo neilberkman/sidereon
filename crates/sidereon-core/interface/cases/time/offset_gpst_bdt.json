@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "time.offset_gpst_bdt",
+  "feature": "time.scale_offsets",
+  "title": "BeiDou time reads 14 s less than GPS time.",
+  "call": "time.scale_offset",
+  "input": {
+    "from": "GPST",
+    "to": "BDT"
+  },
+  "expect": {
+    "values": {
+      "offset_s": "f64:c02c000000000000"
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "sp3.merge_negative_tolerance",
+  "feature": "sp3.merge",
+  "title": "A negative tolerance is refused.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      },
+      {
+        "file": "files/jpl_20260430.sp3"
+      }
+    ]
+  },
+  "options": {
+    "position_tolerance_m": -1.0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

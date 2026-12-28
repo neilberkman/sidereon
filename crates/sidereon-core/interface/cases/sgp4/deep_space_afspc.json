@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "id": "sgp4.deep_space_afspc",
+  "feature": "sgp4.propagate_minutes",
+  "title": "The older operation mode gives another state for a deep-space orbit of low inclination.",
+  "call": "sgp4.propagate_minutes",
+  "input": {
+    "tle": [
+      "1 23599U 95029B   06171.76535463  .00085586  12891-6  12956-2 0  2905",
+      "2 23599   6.9327   0.2849 5782022 274.4436  25.2425  4.47796565123555"
+    ],
+    "minutes_since_epoch": 480.0
+  },
+  "options": {
+    "mode": "afspc"
+  },
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:c0b4847d9c684000",
+        "f64:40d6f465307a7640",
+        "f64:40a6535f60f2f942"
+      ],
+      "velocity_km_s": [
+        "f64:c003e02f3774ed6b",
+        "f64:bff05ac2c71ae445",
+        "f64:bfbfec832cfe102a"
+      ]
+    }
+  }
+}

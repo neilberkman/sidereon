@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "id": "ionex.after_last_map",
+  "feature": "ionex.slant_delay",
+  "title": "After the last map there is no value by default.",
+  "call": "ionex.slant_delay",
+  "input": {
+    "product": {
+      "text": "     1.0            IONOSPHERE MAPS     GPS                 IONEX VERSION / TYPE\n  2020     6    25     0     0     0                        EPOCH OF FIRST MAP\n  2020     6    25     2     0     0                        EPOCH OF LAST MAP\n  7200                                                      INTERVAL\n     2                                                      # OF MAPS IN FILE\n  COSZ                                                      MAPPING FUNCTION\n     0.0                                                    ELEVATION CUTOFF\n  6371.0                                                    BASE RADIUS\n     2                                                      MAP DIMENSION\n   450.0 450.0   0.0                                        HGT1 / HGT2 / DHGT\n    60.0 -60.0 -60.0                                        LAT1 / LAT2 / DLAT\n  -180.0 180.0 180.0                                        LON1 / LON2 / DLON\n    -1                                                      EXPONENT\n                                                            END OF HEADER\n     1                                                      START OF TEC MAP\n  2020     6    25     0     0     0                        EPOCH OF CURRENT MAP\n    60.0-180.0 180.0 180.0 450.0                            LAT/LON1/LON2/DLON/H\n  100  100  100\n     0.0-180.0 180.0 180.0 450.0                            LAT/LON1/LON2/DLON/H\n  100  100  100\n   -60.0-180.0 180.0 180.0 450.0                            LAT/LON1/LON2/DLON/H\n  100  100  100\n     1                                                      END OF TEC MAP\n     2                                                      START OF TEC MAP\n  2020     6    25     2     0     0                        EPOCH OF CURRENT MAP\n    60.0-180.0 180.0 180.0 450.0                            LAT/LON1/LON2/DLON/H\n  200  200  200\n     0.0-180.0 180.0 180.0 450.0                            LAT/LON1/LON2/DLON/H\n  200  200  200\n   -60.0-180.0 180.0 180.0 450.0                            LAT/LON1/LON2/DLON/H\n  200  200  200\n     2                                                      END OF TEC MAP\n                                                            END OF FILE\n"
+    },
+    "latitude_deg": 10.0,
+    "longitude_deg": 20.0,
+    "azimuth_deg": 0.0,
+    "elevation_deg": 90.0,
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        2020,
+        6,
+        25,
+        3,
+        0
+      ],
+      "second": 0.0
+    },
+    "frequency_hz": 1575420000.0
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

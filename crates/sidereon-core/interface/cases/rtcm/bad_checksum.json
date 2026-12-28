@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "rtcm.bad_checksum",
+  "feature": "rtcm.decode_message",
+  "title": "A frame with a wrong checksum is refused.",
+  "call": "rtcm.decode_station",
+  "input": {
+    "frame_hex": "D300133ED7D30202980EDEEF34B4BD62AC0941986F33360B99"
+  },
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

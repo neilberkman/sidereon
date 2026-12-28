@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "sp3.merge_precedence_satellite_arc",
+  "feature": "sp3.merge",
+  "title": "With precedence by satellite a gap of the first product stays a gap.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430_gap.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      }
+    ],
+    "sample": {
+      "satellite": "G05",
+      "epoch_index": 5
+    }
+  },
+  "options": {
+    "combine": "precedence",
+    "precedence_scope": "satellite_arc"
+  },
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

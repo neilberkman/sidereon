@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "geodetic.from_itrf_south_pole",
+  "feature": "geodetic.from_itrf",
+  "title": "The south pole.",
+  "call": "geodetic.from_itrf",
+  "input": {
+    "position_m": [
+      0.0,
+      0.0,
+      -6356752.314245179
+    ]
+  },
+  "expect": {
+    "values": {
+      "latitude_rad": "f64:bff921fb54442d18",
+      "longitude_rad": "f64:0000000000000000",
+      "height_m": "f64:0000000000000000"
+    }
+  }
+}

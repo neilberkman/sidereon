@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "id": "spp.rinex_not_an_observation_file",
+  "feature": "spp.solve_rinex",
+  "title": "A text that is not an observation file is refused.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "text": "no file\n"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 0
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "omm.read_json",
+  "feature": "omm.read",
+  "title": "The JSON form gives the same elements.",
+  "call": "omm.read",
+  "input": {
+    "message": {
+      "text": "[{\"OBJECT_NAME\":\"ISS (ZARYA)\",\"OBJECT_ID\":\"1998-067A\",\"EPOCH\":\"2026-06-17T04:32:52.099296\",\"MEAN_MOTION\":15.49273435,\"ECCENTRICITY\":0.0004737,\"INCLINATION\":51.6332,\"RA_OF_ASC_NODE\":300.0813,\"ARG_OF_PERICENTER\":195.1146,\"MEAN_ANOMALY\":164.9702,\"EPHEMERIS_TYPE\":0,\"CLASSIFICATION_TYPE\":\"U\",\"NORAD_CAT_ID\":25544,\"ELEMENT_SET_NO\":999,\"REV_AT_EPOCH\":57175,\"BSTAR\":0.00017172,\"MEAN_MOTION_DOT\":9.113e-5,\"MEAN_MOTION_DDOT\":0}]\n"
+    }
+  },
+  "expect": {
+    "values": {
+      "object_name": "ISS (ZARYA)",
+      "object_id": "1998-067A",
+      "norad_cat_id": 25544,
+      "epoch": [
+        2026,
+        6,
+        17,
+        4,
+        32,
+        52,
+        99296
+      ],
+      "mean_motion_rev_per_day": "f64:402efc47ad3dbb4c",
+      "eccentricity": "f64:3f3f0b5e0213d677",
+      "inclination_deg": "f64:4049d10cb295e9e2",
+      "right_ascension_deg": "f64:4072c14d013a92a3",
+      "argument_of_perigee_deg": "f64:406863aacd9e83e4",
+      "mean_anomaly_deg": "f64:40649f0be0ded289",
+      "bstar": "f64:3f2681f7917181f8"
+    }
+  }
+}

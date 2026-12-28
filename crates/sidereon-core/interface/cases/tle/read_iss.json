@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "tle.read_iss",
+  "feature": "tle.read",
+  "title": "The elements of the two lines.",
+  "call": "tle.read",
+  "input": {
+    "line_1": "1 25544U 98067A   26168.18949189  .00009113  00000+0  17172-3 0  9996",
+    "line_2": "2 25544  51.6332 300.0813 0004737 195.1146 164.9702 15.49273435571752"
+  },
+  "expect": {
+    "values": {
+      "catalog_number": "25544",
+      "epoch_year": 2026,
+      "epoch_day_of_year": "f64:40650610514bcd08",
+      "mean_motion_rev_per_day": "f64:402efc47ad3dbb4c",
+      "eccentricity": "f64:3f3f0b5e0213d677",
+      "inclination_deg": "f64:4049d10cb295e9e2",
+      "right_ascension_deg": "f64:4072c14d013a92a3",
+      "argument_of_perigee_deg": "f64:406863aacd9e83e4",
+      "mean_anomaly_deg": "f64:40649f0be0ded289",
+      "bstar": "f64:3f2681f7917181f9",
+      "checksum_warning_count": 0
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "id": "time.week_of_gst",
+  "feature": "time.gnss_week",
+  "title": "Week and time of week of 2020-06-25 09:00 in GST.",
+  "call": "time.to_gnss_week",
+  "input": {
+    "time": {
+      "scale": "GST",
+      "civil": [
+        2020,
+        6,
+        25,
+        9,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "expect": {
+    "values": {
+      "week": 2111,
+      "time_of_week_s": "f64:4117124000000000"
+    }
+  }
+}

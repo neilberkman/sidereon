@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "spp.rinex_negative_temperature",
+  "feature": "spp.solve_rinex",
+  "title": "A temperature below absolute zero is refused.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 0
+  },
+  "options": {
+    "weather": {
+      "pressure_hpa": 1000.0,
+      "temperature_k": -5.0,
+      "relative_humidity": 0.7
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "id": "nmea.read_no_fix",
+  "feature": "nmea.read",
+  "title": "Empty fields give no position.",
+  "call": "nmea.read",
+  "input": {
+    "log": {
+      "text": "$GPGGA,123519.00,,,,,0,00,99.99,,,,,,*6B\r\n"
+    }
+  },
+  "expect": {
+    "values": {
+      "sentence_count": 1,
+      "skipped_count": 0,
+      "gga_latitude_deg": [
+        null
+      ],
+      "gga_longitude_deg": [
+        null
+      ],
+      "gga_altitude_m": [
+        null
+      ],
+      "gga_quality": [
+        0
+      ],
+      "gga_satellites_used": [
+        0
+      ]
+    }
+  }
+}

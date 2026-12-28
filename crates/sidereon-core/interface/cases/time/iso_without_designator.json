@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "id": "time.iso_without_designator",
+  "feature": "time.iso8601",
+  "title": "A time without a designator is read in the stated scale.",
+  "call": "time.parse_iso8601",
+  "input": {
+    "text": "2020-06-25T09:00:00",
+    "scale": "GPST"
+  },
+  "expect": {
+    "values": {
+      "civil": [
+        2020,
+        6,
+        25,
+        9,
+        0
+      ],
+      "second": "f64:0000000000000000"
+    }
+  }
+}

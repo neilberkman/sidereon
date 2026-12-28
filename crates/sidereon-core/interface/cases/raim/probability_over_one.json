@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "raim.probability_over_one",
+  "feature": "raim.check",
+  "title": "A false-alarm probability above 1 is refused.",
+  "call": "raim.check",
+  "input": {
+    "satellites": [
+      "G01",
+      "G02",
+      "G03",
+      "G04",
+      "G05",
+      "G06"
+    ],
+    "residuals_m": [
+      1.0,
+      -1.0,
+      2.0,
+      -2.0,
+      1.0,
+      -1.0
+    ]
+  },
+  "options": {
+    "weights": "unit",
+    "p_fa": 1.5
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "p_fa"
+    }
+  }
+}

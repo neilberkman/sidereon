@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "id": "sp3.merge_median",
+  "feature": "sp3.merge",
+  "title": "The median of three products.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      },
+      {
+        "file": "files/jpl_20260430.sp3"
+      }
+    ],
+    "sample": {
+      "satellite": "G05",
+      "epoch_index": 4
+    }
+  },
+  "options": {
+    "combine": "median"
+  },
+  "expect": {
+    "values": {
+      "epoch_count": 11,
+      "satellites": [
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G09",
+        "G17",
+        "G25",
+        "G31"
+      ],
+      "single_source_count": 0,
+      "quarantined_count": 0,
+      "position_outlier_count": 0,
+      "clock_outlier_count": 0,
+      "position_m": [
+        "f64:c17434fa69916872",
+        "f64:4157e8a276f9db23",
+        "f64:416bd592170a3d70"
+      ],
+      "clock_s": "f64:bf2e75f15f1be960"
+    }
+  }
+}

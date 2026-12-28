@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "id": "spp.rinex_max_pdop",
+  "feature": "spp.solve_rinex",
+  "title": "A solution over the stated limit of the PDOP is refused.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 0
+  },
+  "options": {
+    "max_pdop": 0.5
+  },
+  "expect": {
+    "error": {
+      "kind": "no_solution"
+    }
+  }
+}

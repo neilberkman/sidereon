@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "geodetic.to_itrf_latitude_out_of_range",
+  "feature": "geodetic.to_itrf",
+  "title": "A latitude beyond the pole is refused.",
+  "call": "geodetic.to_itrf",
+  "input": {
+    "latitude_rad": 1.6,
+    "longitude_rad": 0.0,
+    "height_m": 0.0
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "id": "spp.rinex_second_epoch",
+  "feature": "spp.solve_rinex",
+  "title": "The index selects the epoch of the file.",
+  "call": "spp.solve_rinex",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "epoch_index": 1
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544c2b9d4581",
+        "f64:412040db8d143fba",
+        "f64:4153f61d071172d6"
+      ],
+      "clock_s": "f64:3f3f84a822148ebe",
+      "used_satellites": [
+        "G05",
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30",
+        "R01",
+        "R02",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R12",
+        "R17",
+        "R18",
+        "E01",
+        "E03",
+        "E05",
+        "E09",
+        "E15",
+        "E24",
+        "C05",
+        "C07",
+        "C10",
+        "C19",
+        "C20",
+        "C23",
+        "C32",
+        "C37"
+      ],
+      "ionosphere_applied": true,
+      "troposphere_applied": true
+    }
+  }
+}

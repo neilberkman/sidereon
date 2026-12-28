@@ -9,6 +9,10 @@
 //! same function with a reference. `write_expected_values` fills in the results of the
 //! engine, and only for cases whose checks hold.
 
+#[path = "interface_cases/formats.rs"]
+mod formats;
+#[path = "interface_cases/geometry.rs"]
+mod geometry;
 #[path = "interface_cases/orbits.rs"]
 mod orbits;
 #[path = "interface_cases/positioning.rs"]
@@ -60,6 +64,8 @@ impl Case {
         let outcome = positioning::run(call, &input, &options)
             .or_else(|| products::run(call, &input, &options))
             .or_else(|| orbits::run(call, &input, &options))
+            .or_else(|| geometry::run(call, &input, &options))
+            .or_else(|| formats::run(call, &input, &options))
             .unwrap_or_else(|| panic!("{}: no adapter for {call}", self.id));
         if outcome.is_ok() {
             input.finish();

@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "time.offset_tai_tt",
+  "feature": "time.scale_offsets",
+  "title": "Terrestrial Time is 32.184 s ahead of TAI.",
+  "call": "time.scale_offset",
+  "input": {
+    "from": "TAI",
+    "to": "TT"
+  },
+  "expect": {
+    "values": {
+      "offset_s": "f64:4040178d4fdf3b64"
+    }
+  }
+}

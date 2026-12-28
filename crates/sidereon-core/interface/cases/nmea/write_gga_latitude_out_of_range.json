@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "id": "nmea.write_gga_latitude_out_of_range",
+  "feature": "nmea.write_gga",
+  "title": "A latitude beyond the pole is refused.",
+  "call": "nmea.write_gga",
+  "input": {
+    "talker": "GP",
+    "second_of_day": 45319.0,
+    "latitude_deg": 91.0,
+    "longitude_deg": -11.5166666667,
+    "satellites_used": 8,
+    "hdop": 0.9,
+    "altitude_m": 545.4,
+    "geoid_separation_m": 46.9
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "latitude_deg"
+    }
+  }
+}

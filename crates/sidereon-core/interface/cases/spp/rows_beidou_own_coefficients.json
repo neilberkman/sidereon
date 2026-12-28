@@ -1,0 +1,148 @@
+{
+  "format": 1,
+  "id": "spp.rows_beidou_own_coefficients",
+  "feature": "spp.solve_rows",
+  "title": "Stated BeiDou coefficients serve the BeiDou satellites instead of those of GPS.",
+  "call": "spp.solve_rows",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "C05",
+        "pseudorange_m": 40715949.461
+      },
+      {
+        "satellite": "C07",
+        "pseudorange_m": 39491936.793
+      },
+      {
+        "satellite": "C10",
+        "pseudorange_m": 38352566.929
+      },
+      {
+        "satellite": "C12",
+        "pseudorange_m": 26299450.773
+      },
+      {
+        "satellite": "C19",
+        "pseudorange_m": 23804752.822
+      },
+      {
+        "satellite": "C20",
+        "pseudorange_m": 22145206.876
+      },
+      {
+        "satellite": "C23",
+        "pseudorange_m": 23510863.108
+      },
+      {
+        "satellite": "C32",
+        "pseudorange_m": 24521966.313
+      },
+      {
+        "satellite": "C34",
+        "pseudorange_m": 27164429.269
+      },
+      {
+        "satellite": "C37",
+        "pseudorange_m": 22426185.919
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "ionosphere": true,
+    "troposphere": true,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ],
+    "klobuchar": {
+      "alpha": [
+        4.6566e-9,
+        1.4901e-8,
+        -5.9605e-8,
+        -1.1921e-7
+      ],
+      "beta": [
+        81920.0,
+        98304.0,
+        -65536.0,
+        -524290.0
+      ]
+    },
+    "beidou_klobuchar": {
+      "alpha": [
+        2e-8,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "beta": [
+        300000.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544a3a1daafa",
+        "f64:412040db08a78a5f",
+        "f64:4153f61b4f93e56d"
+      ],
+      "clock_s": "f64:3f3f842996297fe5",
+      "latitude_longitude_rad": [
+        "f64:3feefe532865ec88",
+        "f64:3fc2e48a79abf906"
+      ],
+      "height_m": "f64:404a1519ab600000",
+      "used_satellites": [
+        "C05",
+        "C07",
+        "C10",
+        "C19",
+        "C20",
+        "C23",
+        "C32",
+        "C37"
+      ],
+      "rejected_satellites": [
+        "C12",
+        "C34"
+      ],
+      "residuals_m": [
+        "f64:bfe5add820800000",
+        "f64:bfa6b10d08000000",
+        "f64:3fa471b7b8000000",
+        "f64:3fc47d1e3e000000",
+        "f64:bfdb96cc51000000",
+        "f64:3fa5f432f8000000",
+        "f64:3fd093ff7b000000",
+        "f64:3fd60e765f000000"
+      ],
+      "residual_rms_m": "f64:3fd5011d4cf64650",
+      "gdop": "f64:4003241de17ee4c0",
+      "pdop": "f64:40005b60ffe5484a",
+      "converged": true,
+      "ionosphere_applied": true,
+      "troposphere_applied": true,
+      "redundancy": 4
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "bias.osb_unknown_satellite",
+  "feature": "bias.code_osb",
+  "title": "A satellite without a record has no bias.",
+  "call": "bias.code_osb",
+  "input": {
+    "product": {
+      "file": "files/osb_gps_time.bia"
+    },
+    "satellite": "G32",
+    "observable": "C1C",
+    "time": {
+      "civil": [
+        2026,
+        6,
+        10,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

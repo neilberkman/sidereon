@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "id": "relative.state_zero_chief",
+  "feature": "relative.state",
+  "title": "A chief at the center of the Earth has no orbital frame.",
+  "call": "relative.state",
+  "input": {
+    "chief": {
+      "position_km": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "velocity_km_s": [
+        0.0,
+        7.546053290107541,
+        0.0
+      ]
+    },
+    "deputy": {
+      "position_km": [
+        7000.0,
+        0.0,
+        0.0
+      ],
+      "velocity_km_s": [
+        0.0,
+        7.546053290107541,
+        0.0
+      ]
+    }
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "chief"
+    }
+  }
+}

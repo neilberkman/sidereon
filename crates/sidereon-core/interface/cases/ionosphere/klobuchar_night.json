@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "ionosphere.klobuchar_night",
+  "feature": "ionosphere.klobuchar_delay",
+  "title": "By night the delay at the zenith is 5 ns.",
+  "call": "ionosphere.klobuchar_delay",
+  "input": {
+    "alpha": [
+      4.6566e-9,
+      1.4901e-8,
+      -5.9605e-8,
+      -1.1921e-7
+    ],
+    "beta": [
+      81920.0,
+      98304.0,
+      -65536.0,
+      -524290.0
+    ],
+    "latitude_deg": 55.5,
+    "longitude_deg": 8.5,
+    "azimuth_deg": 120.0,
+    "elevation_deg": 90.0,
+    "gps_seconds": 10800.0,
+    "frequency_hz": 1575420000.0
+  },
+  "expect": {
+    "values": {
+      "delay_m": "f64:3ff7fe66e3ae6ae2"
+    }
+  }
+}

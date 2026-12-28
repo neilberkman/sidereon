@@ -54,7 +54,7 @@ and take these **solution options**:
 
 | Option | |
 |---|---|
-| `ionosphere`, `troposphere` | corrections; for the calls that read RINEX observations each is on unless stated otherwise, and stating one leaves the other at its default; for `spp.solve_rows` and `fde.solve_rows` every case states both |
+| `ionosphere`, `troposphere` | corrections; for the calls that read RINEX observations each is on unless stated otherwise, and stating one leaves the other at its default; for `spp.solve_rows`, `static.solve` and `fde.solve_rows` every case states both |
 | `weather` | object with `pressure_hpa`, `temperature_k`, `relative_humidity` (0 to 1), all three required; standard atmosphere when absent |
 | `troposphere_model` | `saastamoinen_niell` (default) or `rtklib` |
 | `robust` | object with any of `huber_k`, `scale_floor_m`, `max_outer`, `outer_tol_m`; switches robust weighting on, off when absent |
@@ -77,6 +77,22 @@ Input: `navigation` (file), `time` (receive time, GPST), `observations`: list of
 Options: the solution options; `klobuchar` and `beidou_klobuchar`, objects with `alpha` and `beta` of four numbers each;
 `galileo_nequick`, the three coefficients; `glonass_channels`, list of `{"slot", "channel"}`. Without `initial_position_m` the solve starts
 at the center of the Earth. The second of the day and the fractional day of the year follow from `time`. Results: the solution results.
+
+### static.solve
+One position from several epochs of a receiver at rest, with a clock for each epoch.
+Input: `navigation` (file), `epochs`: list of `{"time", "observations"}` as for `spp.solve_rows`. Options: as for `spp.solve_rows`, without the
+limits. Results: `position_m`, `clocks_s` (one for each epoch), `used_satellites` (one list for each epoch).
+
+### dop.from_line_of_sight
+Input: `lines_of_sight` (list of Earth-fixed unit vectors from the receiver to the satellites), `weights` (one for each), `latitude_deg` and
+`longitude_deg` of the receiver, whose height is 0. All satellites share one clock. Results: `gdop`, `pdop`, `hdop`, `vdop`, `tdop`.
+
+### rinex_obs.pseudoranges
+Pseudoranges of one epoch with the default signal of each system. Input: `observations` (file), `epoch_index` (from 0).
+Results: `satellites`, `pseudoranges_m` in the same order. `not_found`: the file has no such epoch.
+
+### combinations.ionosphere_free
+Input: `observation_1_m`, `observation_2_m`, `frequency_1_hz`, `frequency_2_hz`. Result: `combined_m`.
 
 ### fde.solve_rows
 `spp.solve_rows` with fault detection and exclusion. Further options: `p_fa`, `max_exclusions` (default 1), `max_exclusion_rms_m`.
@@ -115,7 +131,11 @@ Options: `position_tolerance_m`, `clock_tolerance_s`, `min_agree`, `clock_min_co
 `precedence`), `precedence_scope` (`cell` or `satellite_arc`), `outlier_reject` (object with `position_tolerance_m` and `clock_tolerance_s`,
 both required), `target_epoch_interval_s`, `systems` (list of letters; absent: every system; an empty list is refused).
 Results: `epoch_count`, `satellites`, the number of report entries `single_source_count`, `quarantined_count`, `position_outlier_count`
-and `clock_outlier_count`, and, with a sample, `position_m` and `clock_s` of that record of the resulting product.
+and `clock_outlier_count`, and, with a sample, `position_m` and `clock_s` of that record of the resulting product. `not_found`:
+the resulting product has no such record.
+
+### rinex_clock.value
+Clock offset from a RINEX clock file. Input: `product` (file), `satellite`, `time`. Result: `clock_s`. `not_found`: no value at this time.
 
 ## Broadcast ephemerides
 
@@ -143,10 +163,14 @@ for example `P1` and `C1`), `year` and `month`, all three required and passed to
 `observables` (the two RINEX codes asked for) and `time`. Option: `time_scale`. Results: `bias_s` (first minus second of `observables`),
 `record_count`.
 
-## Ionosphere
+### bias.phase_osb
+Observable-specific phase bias from a Bias-SINEX file. Input: `product` (file), `satellite`, `observable` (`L1C`), `time`, optional
+`carrier_hz`, with which a bias in nanoseconds becomes cycles. Option: `time_scale`. Result: `bias_cycles`.
 
-Input of both calls: `latitude_deg`, `longitude_deg` of the receiver, `azimuth_deg`, `elevation_deg` of the satellite, `frequency_hz`. Result:
-`delay_m`. A package whose function takes radians multiplies the degrees by the 64-bit value of pi / 180.
+## Ionosphere and troposphere
+
+Input of the calls for the ionosphere: `latitude_deg`, `longitude_deg` of the receiver, `azimuth_deg`, `elevation_deg` of the satellite,
+`frequency_hz`. Result: `delay_m`. A package whose function takes radians multiplies the degrees by the 64-bit value of pi / 180.
 
 ### ionosphere.klobuchar_delay
 Further input: `alpha`, `beta` (four numbers each), `gps_seconds` (GPS time in seconds, of the day or of the week).
@@ -155,6 +179,77 @@ Further input: `alpha`, `beta` (four numbers each), `gps_seconds` (GPS time in s
 The compact Galileo model for a receiver at height 0. Further input: `coefficients` (the three of the navigation message) and `time`. The scale
 of `time` is required. The model takes the second of the day and the day of the year in that scale, without a conversion, so 09:00 gives the
 same delay in `GST` and in `UTC`, although these are two instants 18 s apart.
+
+### ionex.slant_delay
+Delay from the maps of an IONEX file, for a receiver at height 0. Further input: `product` (file), `time`. Option: `coverage` (`strict`, the
+default, or `hold`, with which the nearest map serves outside the times of the file). `not_found`: outside the maps.
+
+### troposphere.zenith_delay
+Input: `latitude_deg`, `longitude_deg`, `height_m`, `pressure_hpa`, `temperature_k`, `relative_humidity` (0 to 1).
+Results: `dry_m`, `wet_m` of the Saastamoinen model.
+
+### troposphere.slant_delay
+Further input: `elevation_deg` (degrees times the 64-bit value of pi / 180) and `time`. Result: `delay_m`, with the Niell mapping.
+
+## Time
+
+### time.scale_offset
+What has to be added to a reading of the scale `from` to get that of `to`. Input: `from`, `to`, optional `utc_julian_date`, required when one of
+them is `UTC` or `GLONASST`. Result: `offset_s`.
+
+### time.scales
+Input: `time` (UTC calendar time). Results: `jd_whole` and the fractions `ut1_fraction`, `tt_fraction`, `tdb_fraction` of the Julian dates;
+`ut1_in_table`, whether the table of UT1 covers the time.
+
+### time.j2000_seconds
+Input: `time`. Result: `j2000_s`, seconds since 2000-01-01 12:00 on the scale of `time`, without a conversion.
+
+### time.to_gnss_week
+Input: `time` (`GPST`, `GST`, `BDT` or `QZSST`). Results: `week`, `time_of_week_s`. Weeks are counted from 1980-01-06, also for Galileo as in RINEX,
+and from 2006-01-01 for BeiDou, without a rollover.
+
+### time.from_gnss_week
+Input: `scale`, `week`, `time_of_week_s`. Results: `civil` (year, month, day, hour, minute) and `second` on that scale.
+
+### time.parse_iso8601
+Input: `text`, `scale`. Option: `require_utc_designator` (default false). Results: `civil`, `second`. A designator (`Z` or an offset) is allowed
+in `UTC` only.
+
+### time.format_iso8601
+Input: `time`, `fractional_digits`. Result: `text`.
+
+## Frames and geodesy
+
+`time` of these calls is a UTC calendar time.
+
+### frames.teme_to_gcrs
+Input: `position_km`, `velocity_km_s`, `time`, `skyfield_arithmetic` (whether the steps are those of Skyfield, which goes through astronomical
+units; the defaults of the packages are not compared, so every case states it). Results: `position_km`, `velocity_km_s`.
+
+### frames.gcrs_to_itrs
+Input: `position_km`, `time`, `skyfield_arithmetic`. Result: `position_km`. Without polar motion.
+
+### frames.itrs_to_gcrs
+Input: `position_km`, `time`. Result: `position_km`. Without polar motion.
+
+### frames.sidereal_time
+Input: `time`. Results: `mean_rad`, `apparent_rad` at Greenwich.
+
+### geodetic.to_itrf
+Input: `latitude_rad`, `longitude_rad`, `height_m` on WGS84. Result: `position_m`.
+
+### geodetic.from_itrf
+Input: `position_m`. Results: `latitude_rad`, `longitude_rad`, `height_m`.
+
+### geodesic.inverse
+Input: `latitude_1_deg`, `longitude_1_deg`, `latitude_2_deg`, `longitude_2_deg` on WGS84. Results: `distance_m`, `azimuth_1_deg`,
+`azimuth_2_deg` (both in the direction from the first to the second point).
+
+### geodesic.direct
+Input: `latitude_1_deg`, `longitude_1_deg`, `azimuth_1_deg`, `distance_m`. Results: `latitude_2_deg`, `longitude_2_deg`, `azimuth_2_deg`.
+
+### geoid.undulation
+Height of the EGM96 geoid above the ellipsoid from the built-in grid. Input: `latitude_rad`, `longitude_rad`. Result: `undulation_m`.
 
 ## SGP4 and passes
 
@@ -191,3 +286,66 @@ Results: `positions_km`, `velocities_km_s`, one row for each time.
 ### propagation.covariance
 Further input: `covariance` (6 by 6, km and km/s), `covariance_frame` (`inertial` or `rtn`). Options: `process_noise_km2_s3`, an object with
 `radial`, `transverse` and `normal`, all three required; `output_frame` (default `inertial`). Results: `last_covariance`, `last_position_km`.
+
+## Orbits
+
+### elements.from_state
+Input: `position_km`, `velocity_km_s`. Option: `mu_km3_s2` (default: that of the Earth). Results: `semi_latus_rectum_km`, `semi_major_axis_km`,
+`eccentricity`, `inclination_rad`, `right_ascension_rad`, `argument_of_perigee_rad`, `true_anomaly_rad`.
+
+### elements.to_state
+Input: the elements above without `semi_major_axis_km`, for an inclined elliptical orbit. Option: `mu_km3_s2`. Results: `position_km`,
+`velocity_km_s`.
+
+### relative.state
+State of a deputy along the turning radial, transverse and normal axes of a chief. Input: `chief` and `deputy`, objects with `position_km` and
+`velocity_km_s`. Results: `position_km`, `velocity_km_s`.
+
+### conjunction.collision_probability
+Input: `object_1` and `object_2`, objects with `position_km`, `velocity_km_s` and `covariance_km2` (3 by 3) in one inertial frame, and
+`hard_body_radius_km`. Option: `method` (`alfano_2005`, the default, `foster_numerical` or `foster_equal_area`). Results: `probability`,
+`miss_distance_km`, `relative_speed_km_s`.
+
+### events.eclipse_status
+Shadow of a spherical Earth. Input: `satellite_position_km`, `sun_position_km` from the center of the Earth. Results: `status` (`sunlit`,
+`penumbra` or `umbra`), `shadow_fraction` (hidden part of the disk of the Sun, 0 to 1).
+
+### doppler.range_rate
+Input: `position_km` and `velocity_km_s` in the GCRS, `station` as above, `time` (UTC calendar time), `frequency_hz`. Results: `range_rate_km_s`,
+positive when the range grows, and `doppler_hz`. The height of the station in kilometres is `altitude_m / 1000`.
+
+## Messages and files
+
+### nmea.read
+Input: `log` (file). Results: `sentence_count`, `skipped_count` and, for each GGA sentence, `gga_latitude_deg`, `gga_longitude_deg`,
+`gga_altitude_m` (above mean sea level), `gga_quality`, `gga_satellites_used`; an empty field is `null`.
+
+### nmea.write_gga
+Input: `talker`, `second_of_day` (UTC), `latitude_deg`, `longitude_deg`, `satellites_used`, `hdop`, `altitude_m`, `geoid_separation_m`.
+The quality is 1, the minutes of the coordinates have four digits and there is no differential station. Result: `sentence`, without the line end.
+
+### rtcm.decode_station
+Input: `frame_hex`, the bytes of one RTCM 3 frame with message 1005 or 1006. Results: `message_number`, `station_id`, `position_m`,
+`antenna_height_m` (`null` in message 1005).
+
+### oem.read
+Input: `message` (file, keyword form). Results: `segment_count` and, of the first segment, `object_id`, `ref_frame`, `time_system`, `epochs`
+(texts), `positions_km`, `velocities_km_s`, `covariance_count`.
+
+### opm.read
+Input: `message` (file, keyword form). Results: `object_id`, `ref_frame`, `time_system`, `epoch` (text), `position_km`, `velocity_km_s`, `mass_kg`,
+`maneuver_count`.
+
+### cdm.read
+Input: `message` (file, keyword form). Results: `message_id`, `tca` (text), `miss_distance_m`, `relative_speed_m_s`, `collision_probability`,
+`object_1_name`, `object_2_name`, and of the first object `object_1_position_km`, `object_1_velocity_km_s` and `object_1_covariance_rtn_m2` (the six
+position terms RR, TR, TT, NR, NT, NN).
+
+### omm.read
+Input: `message` (file, keyword form or JSON; the reader finds out which). Results: `object_name`, `object_id`, `norad_cat_id`, `epoch` (year,
+month, day, hour, minute, second, microsecond), `mean_motion_rev_per_day`, `eccentricity`, `inclination_deg`, `right_ascension_deg`,
+`argument_of_perigee_deg`, `mean_anomaly_deg`, `bstar`.
+
+### tle.read
+Input: `line_1`, `line_2`. Results: `catalog_number` (text), `epoch_year`, `epoch_day_of_year`, `mean_motion_rev_per_day`, `eccentricity`,
+`inclination_deg`, `right_ascension_deg`, `argument_of_perigee_deg`, `mean_anomaly_deg`, `bstar`, `checksum_warning_count`.

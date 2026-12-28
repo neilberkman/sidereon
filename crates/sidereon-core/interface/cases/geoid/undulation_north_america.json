@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "geoid.undulation_north_america",
+  "feature": "geoid.undulation",
+  "title": "Height of the EGM96 geoid above the ellipsoid.",
+  "call": "geoid.undulation",
+  "input": {
+    "latitude_rad": 0.6741884887207102,
+    "longitude_rad": -1.5746507991814633
+  },
+  "expect": {
+    "values": {
+      "undulation_m": "f64:c03f737cfb71cbc4"
+    }
+  }
+}

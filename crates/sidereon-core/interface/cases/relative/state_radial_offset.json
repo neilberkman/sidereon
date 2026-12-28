@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "id": "relative.state_radial_offset",
+  "feature": "relative.state",
+  "title": "A deputy 1 km above the chief with the same velocity falls behind in the turning frame.",
+  "call": "relative.state",
+  "input": {
+    "chief": {
+      "position_km": [
+        7000.0,
+        0.0,
+        0.0
+      ],
+      "velocity_km_s": [
+        0.0,
+        7.546053290107541,
+        0.0
+      ]
+    },
+    "deputy": {
+      "position_km": [
+        7001.0,
+        0.0,
+        0.0
+      ],
+      "velocity_km_s": [
+        0.0,
+        7.546053290107541,
+        0.0
+      ]
+    }
+  },
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:3ff0000000000000",
+        "f64:0000000000000000",
+        "f64:0000000000000000"
+      ],
+      "velocity_km_s": [
+        "f64:0000000000000000",
+        "f64:bf51a97ddc4bccb4",
+        "f64:0000000000000000"
+      ]
+    }
+  }
+}

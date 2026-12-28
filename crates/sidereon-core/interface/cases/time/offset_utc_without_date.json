@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "time.offset_utc_without_date",
+  "feature": "time.scale_offsets",
+  "title": "An offset of UTC without a date is refused, since it depends on the leap seconds.",
+  "call": "time.scale_offset",
+  "input": {
+    "from": "UTC",
+    "to": "GPST"
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "utc_julian_date"
+    }
+  }
+}

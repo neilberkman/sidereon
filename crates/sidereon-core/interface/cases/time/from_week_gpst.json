@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "id": "time.from_week_gpst",
+  "feature": "time.gnss_week",
+  "title": "The calendar time of a week and time of week in GPST.",
+  "call": "time.from_gnss_week",
+  "input": {
+    "scale": "GPST",
+    "week": 2111,
+    "time_of_week_s": 378000.5
+  },
+  "expect": {
+    "values": {
+      "civil": [
+        2020,
+        6,
+        25,
+        9,
+        0
+      ],
+      "second": "f64:3fe0000000000000"
+    }
+  }
+}

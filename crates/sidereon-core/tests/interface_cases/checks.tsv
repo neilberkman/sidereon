@@ -2,9 +2,11 @@
 # a test that compares the same engine function with a reference).
 case	value	rule	reference	reason
 bias.dcb_p1c1	bias_s	within 1e-20	6.26e-10	record of the file
+bias.dcb_reversed_observables	bias_s	within 1e-20	-6.26e-10	record of the file
 bias.osb_beidou_product_scale	bias_s	within 1e-20	4.25e-09	record of the file
 bias.osb_product_scale	bias_s	within 1e-20	-6.2069e-09	record of the file
 bias.osb_stated_scale	bias_s	within 1e-20	-6.2069e-09	record of the file
+bias.phase_osb_with_carrier	bias_cycles	within 1e-9	-1.568488152	nanoseconds times the carrier
 broadcast.position_beidou	position_m	within 20	[4047742.533, 28714385.042, 30916378.263]	the final orbit of CODE at this epoch
 broadcast.position_beidou	clock_s	within 1e-7	-0.000253606454	the final orbit of CODE at this epoch
 broadcast.position_galileo	position_m	within 4	[16577017.796, -4619539.769, 24092494.843]	the final orbit of CODE at this epoch
@@ -16,13 +18,135 @@ broadcast.position_gps	clock_s	within 1e-7	-1.5319332e-05	the final orbit of COD
 broadcast.read_header	leap_seconds	is	18	header of the file
 broadcast.read_header	gps_klobuchar.alpha	within 1e-20	[4.6566e-09, 1.4901e-08, -5.9605e-08, -1.1921e-07]	header of the file
 broadcast.read_header	beidou_klobuchar	is	null	the header has no BDSA and BDSB
+cdm.read_message	miss_distance_m	within 0	715.0	the text of the message
+cdm.read_message	relative_speed_m_s	within 0	14762.0	the text of the message
+cdm.read_message	collision_probability	within 0	4.835e-05	the text of the message
+cdm.read_message	message_id	is	"201113719185"	the text of the message
+cdm.read_message	object_1_name	is	"SATELLITE A"	the text of the message
+combinations.ionosphere_free_l1_l2	combined_m	within 1e-7	20000000.0	the range without the delay
+conjunction.probability_default	probability	within 1e-6	0.003678763857091694	integral of the Rice distribution for equal deviations in every direction
+conjunction.probability_default	miss_distance_km	within 1e-9	0.2	distance of the two positions
+conjunction.probability_default	relative_speed_km_s	within 1e-12	10.606601717798213	two perpendicular velocities
+conjunction.probability_foster	probability	within 1e-6	0.003678763857091694	integral of the Rice distribution for equal deviations in every direction
+conjunction.probability_foster	miss_distance_km	within 1e-9	0.2	distance of the two positions
+conjunction.probability_foster	relative_speed_km_s	within 1e-12	10.606601717798213	two perpendicular velocities
+dop.four_satellites	gdop	within 1e-12	1.7320508075688772	closed form for one satellite at the zenith and three on the horizon
+dop.four_satellites	pdop	within 1e-12	1.632993161855452	closed form for one satellite at the zenith and three on the horizon
+dop.four_satellites	hdop	within 1e-12	1.1547005383792515	closed form for one satellite at the zenith and three on the horizon
+dop.four_satellites	vdop	within 1e-12	1.1547005383792515	closed form for one satellite at the zenith and three on the horizon
+dop.four_satellites	tdop	within 1e-12	0.5773502691896257	closed form for one satellite at the zenith and three on the horizon
+dop.weights_scale	gdop	within 1e-12	0.8660254037844386	closed form for one satellite at the zenith and three on the horizon
+dop.weights_scale	pdop	within 1e-12	0.816496580927726	closed form for one satellite at the zenith and three on the horizon
+dop.weights_scale	hdop	within 1e-12	0.5773502691896257	closed form for one satellite at the zenith and three on the horizon
+dop.weights_scale	vdop	within 1e-12	0.5773502691896257	closed form for one satellite at the zenith and three on the horizon
+dop.weights_scale	tdop	within 1e-12	0.28867513459481287	closed form for one satellite at the zenith and three on the horizon
+doppler.range_rate_station	range_rate_km_s	test	src/astro/doppler.rs::numerical_derivative_oracle	compares with the derivative of the range
+elements.from_state_ellipse	semi_latus_rectum_km	within 1e-8	7500.0	closed form of the two-body orbit
+elements.from_state_ellipse	semi_major_axis_km	within 1e-8	7575.757575757576	closed form of the two-body orbit
+elements.from_state_ellipse	eccentricity	within 1e-13	0.1	closed form of the two-body orbit
+elements.from_state_ellipse	inclination_rad	within 1e-13	0.8726646259971648	closed form of the two-body orbit
+elements.from_state_ellipse	right_ascension_rad	within 1e-13	0.6981317007977318	closed form of the two-body orbit
+elements.from_state_ellipse	argument_of_perigee_rad	within 1e-13	0.5235987755982988	closed form of the two-body orbit
+elements.from_state_ellipse	true_anomaly_rad	within 1e-13	1.0471975511965976	closed form of the two-body orbit
+elements.from_state_moon	eccentricity	within 1e-12	0.1	closed form of the two-body orbit
+elements.from_state_moon	semi_major_axis_km	within 1e-7	7575.757575757576	closed form of the two-body orbit
+elements.to_state_ellipse	position_km	within 1e-8	[-2951.25650833239, 3517.1705464721726, 5471.746022278414]	closed form of the two-body orbit
+elements.to_state_ellipse	velocity_km_s	within 1e-12	[-6.124689867705397, -4.609461038967454, 0.4836407148575299]	closed form of the two-body orbit
+events.eclipse_penumbra	status	is	"penumbra"	geometry of the shadow cone
+events.eclipse_penumbra	shadow_fraction	within 0.2	0.5	the edge of the Earth crosses the disk of the Sun near its center
+events.eclipse_sunlit	status	is	"sunlit"	geometry of the shadow cone
+events.eclipse_sunlit	shadow_fraction	within 0	0.0	the disk of the Sun is hidden or free
+events.eclipse_umbra	status	is	"umbra"	geometry of the shadow cone
+events.eclipse_umbra	shadow_fraction	within 0	1.0	the disk of the Sun is hidden or free
+fde.rows_no_fault	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+fde.rows_no_fault	excluded_satellites	is	[]	no pseudorange was changed
+fde.rows_no_fault	fault_detected	is	false	no pseudorange was changed
 fde.rows_one_fault	excluded_satellites	is	["G13"]	the satellite whose pseudorange was changed
 fde.rows_one_fault	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 fde.rows_one_fault	fault_detected	is	false	the accepted solution passes the test
+frames.gcrs_to_itrs_direct	position_km.2	within 40	5309.0	the axis of the Earth moves by about a quarter of a degree
+frames.gcrs_to_itrs_direct	position_km	test	tests/skyfield_passes.rs::frames_and_station_match_skyfield_bits	compares with Skyfield
+frames.gcrs_to_itrs_skyfield	position_km.2	within 40	5309.0	the axis of the Earth moves by about a quarter of a degree
+frames.gcrs_to_itrs_skyfield	position_km	test	tests/skyfield_passes.rs::frames_and_station_match_skyfield_bits	compares with Skyfield
+frames.itrs_to_gcrs	position_km.2	within 40	5309.0	the axis of the Earth moves by about a quarter of a degree
+frames.itrs_to_gcrs	position_km	test	tests/skyfield_passes.rs::frames_and_station_match_skyfield_bits	compares with Skyfield
+frames.sidereal_time_2018	mean_rad	within 1e-4	4.92110144651672	the linear formula with UTC for UT1
+frames.sidereal_time_2018	apparent_rad	within 2e-4	4.92110144651672	the equation of the equinoxes is about a second
+frames.teme_to_gcrs_direct	position_km	within 40	[3700.0, 2015.0, 5309.0]	precession since 2000 turns the axes by about a quarter of a degree
+frames.teme_to_gcrs_direct	position_km	test	tests/frames_time_python_fixture.rs::frames_time_reference_self_validates	compares with a reference
+frames.teme_to_gcrs_skyfield	position_km	within 40	[3700.0, 2015.0, 5309.0]	precession since 2000 turns the axes by about a quarter of a degree
+frames.teme_to_gcrs_skyfield	position_km	test	tests/frames_time_python_fixture.rs::frames_time_reference_self_validates	compares with a reference
+geodesic.direct_jfk_lhr	latitude_2_deg	within 1e-10	51.6	GeographicLib
+geodesic.direct_jfk_lhr	longitude_2_deg	within 1e-10	-0.5	GeographicLib
+geodesic.direct_jfk_lhr	azimuth_2_deg	within 1e-10	107.821776735514	GeographicLib
+geodesic.inverse_jfk_lhr	distance_m	within 1e-6	5551759.400319	GeographicLib
+geodesic.inverse_jfk_lhr	azimuth_1_deg	within 1e-11	51.198882845579	GeographicLib
+geodesic.inverse_jfk_lhr	azimuth_2_deg	within 1e-11	107.821776735514	GeographicLib
+geodesic.inverse_pole_to_pole	distance_m	within 1e-6	20003931.458625	twice the quarter meridian of WGS84, 10001965.729312 m
+geodetic.from_itrf_equator	latitude_rad	within 1e-15	0.0	axes of the WGS84 ellipsoid
+geodetic.from_itrf_equator	longitude_rad	within 1e-15	0.0	axes of the WGS84 ellipsoid
+geodetic.from_itrf_equator	height_m	within 1e-8	100.0	axes of the WGS84 ellipsoid
+geodetic.from_itrf_south_pole	latitude_rad	within 1e-15	-1.5707963267948966	axes of the WGS84 ellipsoid
+geodetic.from_itrf_south_pole	longitude_rad	within 1e-15	0.0	axes of the WGS84 ellipsoid
+geodetic.from_itrf_south_pole	height_m	within 1e-8	0.0	axes of the WGS84 ellipsoid
+geodetic.from_itrf_station	latitude_rad	within 1e-3	0.9684832019316535	Esbjerg
+geodetic.from_itrf_station	longitude_rad	within 1e-3	0.1476548547187203	Esbjerg
+geodetic.to_itrf_equator	position_m	within 1e-8	[6378137.0, 0, 0]	axes of the WGS84 ellipsoid
+geodetic.to_itrf_pole	position_m	within 1e-8	[0, 0, 6356852.314245179]	axes of the WGS84 ellipsoid
+geoid.undulation_north_america	undulation_m	within 1.5	-31.628	test point of the NGA for EGM96
+geoid.undulation_south_america	undulation_m	within 1.5	-2.969	test point of the NGA for EGM96
+ionex.after_last_map_held	delay_m	within 2e-3	3.248109157417297	40.3 times the electron content over the squared frequency
+ionex.slant_30_degrees	delay_m	within 2e-3	2.7621941386216253	single layer at 450 km over a sphere of 6371 km
+ionex.zenith_at_map	delay_m	within 1e-3	1.6240545787086484	40.3 times the electron content over the squared frequency
+ionex.zenith_between_maps	delay_m	within 1e-3	2.4360818680629723	40.3 times the electron content over the squared frequency
 ionosphere.klobuchar_day	delay_m	within 1e-12	2.242516798412363	bounds computed with multiple precision, klobuchar_golden.json
+ionosphere.klobuchar_night	delay_m	within 1e-9	1.49960984170928	5 ns times the slant factor, IS-GPS-200
+ionosphere.klobuchar_other_frequency	delay_m	within 1e-9	2.469774097637312	5 ns times the slant factor and the squared ratio
 ionosphere.nequick_gst	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
 ionosphere.nequick_later_second_of_day	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
 ionosphere.nequick_utc	delay_m	within 3	3	a single-frequency delay on L1 by day is a few metres
+nmea.read_bad_checksum	gga_latitude_deg	within 1e-12	[48.1173]	the text of the sentence
+nmea.read_bad_checksum	gga_longitude_deg	within 1e-12	[11.516666666666667]	the text of the sentence
+nmea.read_bad_checksum	gga_altitude_m	within 0	[545.4]	the text of the sentence
+nmea.read_bad_checksum	gga_quality	is	[1]	the text of the sentence
+nmea.read_bad_checksum	gga_satellites_used	is	[8]	the text of the sentence
+nmea.read_bad_checksum	sentence_count	is	1	sentences of the log
+nmea.read_bad_checksum	skipped_count	is	1	damaged sentences of the log
+nmea.read_fix	gga_latitude_deg	within 1e-12	[48.1173]	the text of the sentence
+nmea.read_fix	gga_longitude_deg	within 1e-12	[11.516666666666667]	the text of the sentence
+nmea.read_fix	gga_altitude_m	within 0	[545.4]	the text of the sentence
+nmea.read_fix	gga_quality	is	[1]	the text of the sentence
+nmea.read_fix	gga_satellites_used	is	[8]	the text of the sentence
+nmea.read_fix	sentence_count	is	1	sentences of the log
+nmea.read_fix	skipped_count	is	0	damaged sentences of the log
+nmea.read_no_fix	gga_latitude_deg	is	[null]	the text of the sentence
+nmea.read_no_fix	gga_longitude_deg	is	[null]	the text of the sentence
+nmea.read_no_fix	gga_quality	is	[0]	the text of the sentence
+nmea.read_no_fix	sentence_count	is	1	sentences of the log
+nmea.read_no_fix	skipped_count	is	0	damaged sentences of the log
+nmea.write_gga_west	sentence	is	"$GPGGA,123519.00,4807.0380,N,01131.0000,W,1,08,0.90,545.4,M,46.9,M,,*4B"	the fields of the position and their checksum
+oem.read_states	time_system	is	"GPS"	the text of the message
+oem.read_states	object_id	is	"2005-038A"	the text of the message
+oem.read_states	epochs	is	["2026-06-28T00:00:00.000", "2026-06-28T00:15:00.000"]	the text of the message
+oem.read_states	positions_km	within 0	[[15600.123456, -21000.654321, 20100.111111], [17450.223456, -19750.754321, 17210.211111]]	the text of the message
+oem.read_states	velocities_km_s	within 0	[[2.102345, 1.305678, -2.987654], [2.008765, 1.504321, -3.112345]]	the text of the message
+oem.read_states	covariance_count	is	0	the text of the message
+omm.read_json	norad_cat_id	is	25544	the text of the message
+omm.read_json	mean_motion_rev_per_day	within 0	15.49273435	the text of the message
+omm.read_json	eccentricity	within 0	0.0004737	the text of the message
+omm.read_json	bstar	within 0	0.00017172	the text of the message
+omm.read_json	epoch	is	[2026, 6, 17, 4, 32, 52, 99296]	the text of the message
+omm.read_kvn	norad_cat_id	is	25544	the text of the message
+omm.read_kvn	mean_motion_rev_per_day	within 0	15.49273435	the text of the message
+omm.read_kvn	eccentricity	within 0	0.0004737	the text of the message
+omm.read_kvn	bstar	within 0	0.00017172	the text of the message
+omm.read_kvn	epoch	is	[2026, 6, 17, 4, 32, 52, 99296]	the text of the message
+opm.read_state	position_km	within 0	[6878.137, -120.25, 410.75]	the text of the message
+opm.read_state	velocity_km_s	within 0	[0.125, 7.612, 1.034]	the text of the message
+opm.read_state	mass_kg	within 0	425.0	the text of the message
+opm.read_state	maneuver_count	is	1	the text of the message
+opm.read_state	epoch	is	"2026-06-28T12:00:00.000"	the text of the message
+passes.default_mask	rise_unix_us	test	tests/skyfield_passes.rs::find_passes_match_skyfield	compares with Skyfield
 passes.elements_iss	rise_unix_us	within 20000	[1530678534764238, 1530684299665176, 1530690090847122, 1530695890959375]	the same search in Skyfield, skyfield_exact_passes.json
 passes.iss_london	rise_unix_us	within 2	[1530678534764238, 1530684299665176, 1530690090847122, 1530695890959375]	the same search in Skyfield, skyfield_exact_passes.json
 passes.iss_london	culmination_unix_us	within 2000	[1530678718619085, 1530684498308476, 1530690289440654, 1530696062888437]	the same search in Skyfield, skyfield_exact_passes.json
@@ -31,23 +155,62 @@ passes.look_angle_culmination	elevation_deg	within 1e-6	88.48807413568123	the sa
 passes.none_in_window	count	is	0	the first pass begins later, the same search in Skyfield, skyfield_exact_passes.json
 propagation.covariance_default	last_covariance.2.2	within 1e-9	0.00999417251846374	closed form of the motion normal to a circular orbit
 propagation.covariance_process_noise	last_covariance.2.2	within 1e-7	0.010015754452677337	closed form of the motion normal to a circular orbit
+propagation.covariance_rtn_output	last_covariance.2.2	within 1e-9	0.00999417251846374	closed form of the motion normal to a circular orbit
+propagation.state_backwards	positions_km.0	within 1e-4	[0, -7000.0, 0]	a quarter turn of a circular orbit
 propagation.state_circular	positions_km.1	within 1e-4	[0, 7000.0, 0]	a quarter turn of a circular orbit
 propagation.state_circular	velocities_km_s.1	within 1e-7	[-7.546053290107541, 0, 0]	a quarter turn of a circular orbit
+propagation.state_j2	positions_km.1	within 20	[0, 7000.0, 0]	J2 moves a satellite by a few kilometres in a quarter turn
+propagation.state_stated_mu	positions_km.0	within 1e-4	[0, 7000.0, 0]	a quarter turn, which takes twice as long with a quarter of the parameter
+raim.chi2_one_degree	quantile	within 1e-9	3.841458820694124	tables of the chi-square distribution
 raim.chi2_quantile	quantile	within 1e-12	5.991464547107982	-2 ln 0.05
+raim.fault	fault_detected	is	true	89 is over the threshold
+raim.fault	worst_satellite	is	"G03"	the largest residual
+raim.fault	test_statistic	within 0	89.0	sum of the squares
+raim.no_redundancy	testable	is	false	no degree of freedom
+raim.no_redundancy	fault_detected	is	false	nothing to test
+raim.solution_weights	test_statistic	within 1e-12	3.0	sum of the squares over 4
+raim.solution_weights	fault_detected	is	false	3 is under the threshold
+raim.stated_probability	threshold	within 1e-9	9.210340371976182	-2 ln 0.01, chi-square with 2 degrees of freedom
+raim.stated_probability	fault_detected	is	true	12 is over the threshold
+raim.two_clocks	degrees_of_freedom	is	1	six satellites less five unknowns
 raim.unit_weights	test_statistic	within 0	12.0	sum of the squares
 raim.unit_weights	threshold	within 1e-9	13.815510557964274	-2 ln 0.001, chi-square with 2 degrees of freedom
 raim.unit_weights	fault_detected	is	false	12 is under the threshold
+relative.state_radial_offset	position_km	within 1e-10	[1, 0, 0]	radial, transverse and normal offsets
+relative.state_radial_offset	velocity_km_s	within 1e-12	[0, -0.001078007612872506, 0]	minus the turning rate times 1 km
+rinex_clock.value_at_record	clock_s	within 0	-0.00020000006	records of the file
+rinex_clock.value_between_records	clock_s	within 1e-17	-0.00020000003	middle of two records
+rinex_obs.pseudoranges_default	satellites	is	["G02", "G05", "G07", "G08", "G09", "G13", "G15", "G18", "G21", "G27", "G28", "G30", "R01", "R02", "R08", "R09", "R10", "R11", "R12", "R17", "R18", "E01", "E03", "E05", "E09", "E13", "E15", "E24", "E31", "C05", "C07", "C10", "C12", "C19", "C20", "C23", "C32", "C34", "C37"]	records of the file
+rinex_obs.pseudoranges_default	pseudoranges_m	within 0	[25847357.745, 20947300.931, 21777182.297, 24985914.282, 24545460.88, 21695570.939, 24050353.947, 24140002.29, 26293032.534, 24755349.228, 23440614.175, 20621361.127, 19307563.721, 21952994.458, 21367773.379, 23083617.394, 20294115.282, 20155568.446, 23716759.92, 23475090.45, 22840854.076, 27616185.992, 27055946.391, 23730317.923, 22756243.562, 27978718.264, 26889610.666, 23636670.553, 24566160.392, 40715949.461, 39491936.793, 38352566.929, 26299450.773, 23804752.822, 22145206.876, 23510863.108, 24521966.313, 27164429.269, 22426185.919]	records of the file
+rtcm.station_1005	message_number	is	1005	the example frame of the RTCM 3 standard
+rtcm.station_1005	station_id	is	2003	the example frame of the RTCM 3 standard
+rtcm.station_1005	position_m	within 1e-6	[1114104.5999, -4850729.7108, 3975521.4643]	the example frame of the RTCM 3 standard
+rtcm.station_1005	antenna_height_m	is	null	message 1005 has no height
+rtcm.station_1006	message_number	is	1006	first 12 bits
+rtcm.station_1006	station_id	is	2003	the example frame of the RTCM 3 standard
+rtcm.station_1006	position_m	within 1e-6	[1114104.5999, -4850729.7108, 3975521.4643]	the example frame of the RTCM 3 standard
+rtcm.station_1006	antenna_height_m	within 1e-12	1.5	15000 units of 0.1 mm
 sgp4.at_utc_time	position_km	within 1e-6	[3700.211211204006, 2015.9122181205844, 5309.513078070449]	Vallado's SGP4 at the same Julian date, sgp4_verification.json
+sgp4.deep_space_afspc	position_km	within 1.5	[-5253.422233696389, 23505.37595671459, 2857.6612073762813]	Vallado's published verification set, sgp4_verification.json
+sgp4.deep_space_improved	position_km	within 1e-6	[-5253.422233696389, 23505.37595671459, 2857.6612073762813]	Vallado's published verification set, sgp4_verification.json
+sgp4.minutes_before_epoch	position_km	test	tests/skyfield_passes.rs::teme_states_match_vallado_bits	compares with SGP4 of Vallado
 sgp4.minutes_epoch	position_km	within 1e-9	[7022.465292664064, -1400.0829675535551, 0.03995155416521326]	Vallado's published verification set, sgp4_verification.json
 sgp4.minutes_epoch	velocity_km_s	within 1e-12	[1.8938410145129514, 6.405893759209842, 4.534807250354738]	Vallado's published verification set, sgp4_verification.json
 sgp4.minutes_six_hours	position_km	within 1e-9	[-7154.031202015704, -3783.1768250365712, -3536.194122942216]	Vallado's published verification set, sgp4_verification.json
 sgp4.minutes_six_hours	velocity_km_s	within 1e-12	[4.741887408996158, -4.151817765373691, -2.093935424907365]	Vallado's published verification set, sgp4_verification.json
 sp3.merge_defaults	position_m	within 0.05	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
 sp3.merge_defaults	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	satellites of the files
+sp3.merge_median	position_m	within 0.05	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
 sp3.merge_one_system	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	all are GPS satellites
+sp3.merge_other_system	satellites	is	[]	all are GPS satellites
 sp3.merge_precedence	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
+sp3.merge_precedence_cell	position_m	within 1e-6	[-22712674.428, 5896419.952, 12306584.493]	record of the second product
+sp3.merge_precedence_with_limits	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	position of the first product at this epoch
+sp3.merge_precedence_with_limits	position_outlier_count	is	14	records more than 3 cm from two that agree, counted in the files
 sp3.position_at_node	position_m	within 1e-6	[-21188518.6, 6267529.859, 14593168.719]	record of the file
 sp3.position_at_node	clock_s	within 1e-15	-0.00023239677299999998	record of the file
+sp3.position_between_records	position_m	within 3000000	[-21188518.6, 6267529.859, 14593168.719]	less than eight minutes of motion
+sp3.position_between_records	clock_s	within 1e-8	-0.00023239677299999998	the clock drifts by less than 1e-8 s in this time
 sp3.read_defaults	time_scale	is	"GPST"	%c line of the file
 sp3.read_defaults	satellites	is	["G02", "G03", "G04", "G05", "G09", "G17", "G25", "G31"]	records of the file
 spp.assembled_defaults	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
@@ -59,6 +222,7 @@ spp.assembled_weather_robust	troposphere_applied	is	true	what the options state
 spp.rinex_defaults	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_defaults	ionosphere_applied	is	true	what the options state
 spp.rinex_defaults	troposphere_applied	is	true	what the options state
+spp.rinex_galileo_nequick	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_ionosphere_off	position_m	within 30	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_ionosphere_off	ionosphere_applied	is	false	what the options state
 spp.rinex_ionosphere_off	troposphere_applied	is	true	what the options state
@@ -68,15 +232,82 @@ spp.rinex_only_ionosphere_stated	troposphere_applied	is	true	what the options st
 spp.rinex_only_troposphere_stated	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_only_troposphere_stated	ionosphere_applied	is	true	what the options state
 spp.rinex_only_troposphere_stated	troposphere_applied	is	true	what the options state
+spp.rinex_rtklib_troposphere	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rinex_satellites	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rinex_second_epoch	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_troposphere_off	position_m	within 30	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_troposphere_off	ionosphere_applied	is	true	what the options state
 spp.rinex_troposphere_off	troposphere_applied	is	false	what the options state
 spp.rinex_weather_robust	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_weather_robust	ionosphere_applied	is	true	what the options state
 spp.rinex_weather_robust	troposphere_applied	is	true	what the options state
+spp.rows_beidou_gps_coefficients	position_m	within 25	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_beidou_gps_coefficients	ionosphere_applied	is	true	what the options state
+spp.rows_beidou_own_coefficients	position_m	within 25	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_beidou_own_coefficients	ionosphere_applied	is	true	what the options state
+spp.rows_from_earth_center	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_galileo_nequick	position_m	within 15	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_gps	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_gps	ionosphere_applied	is	true	what the options state
 spp.rows_gps	troposphere_applied	is	true	what the options state
+spp.rows_not_finite	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_not_finite	used_satellites	is	["G07", "G09", "G13", "G15", "G18", "G27", "G28", "G30"]	the satellites of the full solve without G05
+spp.rows_robust	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_two_systems	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_two_systems	redundancy	is	10	fifteen used satellites less three coordinates and two clocks
+spp.rows_uncorrected	position_m	within 40	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_uncorrected	ionosphere_applied	is	false	what the options state
+spp.rows_uncorrected	troposphere_applied	is	false	what the options state
+spp.rows_weather	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+static.two_epochs	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+time.from_week_bdt	civil	is	[2020, 6, 25, 9, 0]	Thursday 09:00 of this week
+time.from_week_bdt	second	within 1e-4	0.5	the stated half second
+time.from_week_gpst	civil	is	[2020, 6, 25, 9, 0]	Thursday 09:00 of this week
+time.from_week_gpst	second	within 1e-4	0.5	the stated half second
+time.iso_leap_second	civil	is	[2016, 12, 31, 23, 59]	the text
+time.iso_leap_second	second	within 1e-9	60.0	the text
+time.iso_offset	civil	is	[2020, 6, 25, 7, 0]	the text
+time.iso_offset	second	within 1e-9	0.0	the text
+time.iso_utc	civil	is	[2020, 6, 25, 9, 0]	the text
+time.iso_utc	second	within 1e-9	30.25	the text
+time.iso_without_designator	civil	is	[2020, 6, 25, 9, 0]	the text
+time.iso_without_designator	second	within 1e-9	0.0	the text
+time.iso_write_utc	text	is	"2020-06-25T09:00:30.250Z"	the calendar time
+time.j2000_epoch	j2000_s	within 0	0.0	definition
+time.j2000_gpst	j2000_s	within 0	646315200.0	7480.5 days
+time.offset_glonasst_utc	offset_s	within 1e-9	-10800.0	definition of GLONASS time
+time.offset_gpst_bdt	offset_s	within 1e-9	-14.0	BeiDou time began with 14 leap seconds after GPS time
+time.offset_gpst_utc	offset_s	within 1e-9	-18.0	leap seconds of IERS Bulletin C
+time.offset_tai_tt	offset_s	within 1e-9	32.184	definition of TT
+time.offset_utc_tai_after_leap	offset_s	within 1e-9	37.0	leap seconds of IERS Bulletin C
+time.offset_utc_tai_before_leap	offset_s	within 1e-9	36.0	leap seconds of IERS Bulletin C
+time.scales_2020	tt_fraction	within 1e-12	0.5008007407407408	37 leap seconds and 32.184 s
+time.scales_2020	tdb_fraction	within 3e-8	0.5008007407407408	TDB stays within 2 ms of TT
+time.scales_2020	ut1_fraction	within 1.2e-5	0.5	UT1 stays within 0.9 s of UTC
+time.scales_2020	ut1_in_table	is	true	the table begins in 1973
+time.scales_before_table	ut1_in_table	is	false	the table begins later
+time.scales_leap_second	ut1_in_table	is	true	the table begins in 1973
+time.week_of_bdt	week	is	755	weeks since 1980-01-06, for BeiDou since 2006-01-01
+time.week_of_bdt	time_of_week_s	within 0	378000.0	Thursday 09:00
+time.week_of_gpst	week	is	2111	weeks since 1980-01-06, for BeiDou since 2006-01-01
+time.week_of_gpst	time_of_week_s	within 0	378000.0	Thursday 09:00
+time.week_of_gst	week	is	2111	weeks since 1980-01-06, for BeiDou since 2006-01-01
+time.week_of_gst	time_of_week_s	within 0	378000.0	Thursday 09:00
+tle.read_iss	mean_motion_rev_per_day	within 0	15.49273435	the columns of the two lines
+tle.read_iss	eccentricity	within 0	0.0004737	the columns of the two lines
+tle.read_iss	inclination_deg	within 0	51.6332	the columns of the two lines
+tle.read_iss	epoch_day_of_year	within 0	168.18949189	the columns of the two lines
+tle.read_iss	checksum_warning_count	is	0	both checksums are right
+troposphere.slant_30_degrees	delay_m	within 0.04	4.784848913037792	the mapping is close to 1 / sin(elevation)
+troposphere.slant_below_horizon	delay_m	within 0	0.0	documented value for an elevation at or below the horizon
+troposphere.slant_zenith	delay_m	within 0.012	2.392424456518896	Saastamoinen (1972): 0.0022768 m/hPa
+troposphere.zenith_dry_air	wet_m	within 0	0.0	no water vapour
+troposphere.zenith_dry_air	dry_m	within 1e-3	2.3069675999999997	Saastamoinen (1972): 0.0022768 m/hPa
+troposphere.zenith_sea_level	dry_m	within 1e-3	2.3069675999999997	Saastamoinen (1972): 0.0022768 m/hPa
+troposphere.zenith_sea_level	wet_m	within 0.01	0.0854568565188964	Saastamoinen (1972): 0.0022768 m/hPa
+velocity.doppler_satellite_clock_drift	velocity_m_s	within 0.3	[0, 0, 0]	the receiver is at rest
 velocity.doppler_static_receiver	velocity_m_s	within 0.3	[0, 0, 0]	the receiver is at rest
+velocity.doppler_without_light_time	velocity_m_s	within 1	[0, 0, 0]	the receiver is at rest
+velocity.doppler_without_sagnac	velocity_m_s	within 0.3	[0, 0, 0]	the receiver is at rest
 velocity.range_rate_b1i	range_rate_m_s	within 1e-9	-302.5428475229358	minus the speed of light times Doppler over carrier
 velocity.range_rate_l1	range_rate_m_s	within 1e-9	-299.792458	minus the speed of light times 1e-6

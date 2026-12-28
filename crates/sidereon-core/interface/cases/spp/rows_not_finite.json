@@ -1,0 +1,121 @@
+{
+  "format": 1,
+  "id": "spp.rows_not_finite",
+  "feature": "spp.solve_rows",
+  "title": "A pseudorange that is not a number is left out, and its satellite is listed as rejected.",
+  "call": "spp.solve_rows",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "pseudorange_m": 25847357.745
+      },
+      {
+        "satellite": "G05",
+        "pseudorange_m": "f64:7ff8000000000000"
+      },
+      {
+        "satellite": "G07",
+        "pseudorange_m": 21777182.297
+      },
+      {
+        "satellite": "G08",
+        "pseudorange_m": 24985914.282
+      },
+      {
+        "satellite": "G09",
+        "pseudorange_m": 24545460.88
+      },
+      {
+        "satellite": "G13",
+        "pseudorange_m": 21695570.939
+      },
+      {
+        "satellite": "G15",
+        "pseudorange_m": 24050353.947
+      },
+      {
+        "satellite": "G18",
+        "pseudorange_m": 24140002.29
+      },
+      {
+        "satellite": "G21",
+        "pseudorange_m": 26293032.534
+      },
+      {
+        "satellite": "G27",
+        "pseudorange_m": 24755349.228
+      },
+      {
+        "satellite": "G28",
+        "pseudorange_m": 23440614.175
+      },
+      {
+        "satellite": "G30",
+        "pseudorange_m": 20621361.127
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "ionosphere": true,
+    "troposphere": true,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ],
+    "klobuchar": {
+      "alpha": [
+        4.6566e-9,
+        1.4901e-8,
+        -5.9605e-8,
+        -1.1921e-7
+      ],
+      "beta": [
+        81920.0,
+        98304.0,
+        -65536.0,
+        -524290.0
+      ]
+    }
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544be2b9e600",
+        "f64:412040dba61572fb",
+        "f64:4153f61d272dfe1e"
+      ],
+      "used_satellites": [
+        "G07",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G27",
+        "G28",
+        "G30"
+      ],
+      "rejected_satellites": [
+        "G02",
+        "G05",
+        "G08",
+        "G21"
+      ]
+    }
+  }
+}

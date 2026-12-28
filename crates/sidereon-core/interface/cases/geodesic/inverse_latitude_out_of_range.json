@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "id": "geodesic.inverse_latitude_out_of_range",
+  "feature": "geodesic.inverse",
+  "title": "A latitude beyond the pole is refused.",
+  "call": "geodesic.inverse",
+  "input": {
+    "latitude_1_deg": 90.5,
+    "longitude_1_deg": -73.8,
+    "latitude_2_deg": 51.6,
+    "longitude_2_deg": -0.5
+  },
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "latitude_1_deg"
+    }
+  }
+}

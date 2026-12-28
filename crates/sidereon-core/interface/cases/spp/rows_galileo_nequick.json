@@ -1,0 +1,127 @@
+{
+  "format": 1,
+  "id": "spp.rows_galileo_nequick",
+  "feature": "spp.solve_rows",
+  "title": "Stated Galileo coefficients serve the Galileo satellites.",
+  "call": "spp.solve_rows",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "E01",
+        "pseudorange_m": 27616185.992
+      },
+      {
+        "satellite": "E03",
+        "pseudorange_m": 27055946.391
+      },
+      {
+        "satellite": "E05",
+        "pseudorange_m": 23730317.923
+      },
+      {
+        "satellite": "E09",
+        "pseudorange_m": 22756243.562
+      },
+      {
+        "satellite": "E13",
+        "pseudorange_m": 27978718.264
+      },
+      {
+        "satellite": "E15",
+        "pseudorange_m": 26889610.666
+      },
+      {
+        "satellite": "E24",
+        "pseudorange_m": 23636670.553
+      },
+      {
+        "satellite": "E31",
+        "pseudorange_m": 24566160.392
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    }
+  },
+  "options": {
+    "ionosphere": true,
+    "troposphere": true,
+    "initial_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ],
+    "klobuchar": {
+      "alpha": [
+        4.6566e-9,
+        1.4901e-8,
+        -5.9605e-8,
+        -1.1921e-7
+      ],
+      "beta": [
+        81920.0,
+        98304.0,
+        -65536.0,
+        -524290.0
+      ]
+    },
+    "galileo_nequick": [
+      28.25,
+      0.0078125,
+      0.010071
+    ]
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:414b544c6669b71d",
+        "f64:412040dc2d1a8059",
+        "f64:4153f61ce1b3a743"
+      ],
+      "clock_s": "f64:3f3f84b7c247fa6a",
+      "latitude_longitude_rad": [
+        "f64:3feefe5323ff21af",
+        "f64:3fc2e48a4db04fae"
+      ],
+      "height_m": "f64:404de9a83e1a0000",
+      "used_satellites": [
+        "E01",
+        "E03",
+        "E05",
+        "E09",
+        "E15",
+        "E24"
+      ],
+      "rejected_satellites": [
+        "E13",
+        "E31"
+      ],
+      "residuals_m": [
+        "f64:bf7d62dec2000000",
+        "f64:3fac5dbea7c00000",
+        "f64:bf8a8f9ae1000000",
+        "f64:3fa0dcd087c00000",
+        "f64:bfa5f653b8400000",
+        "f64:bf9aa2ff30800000"
+      ],
+      "residual_rms_m": "f64:3fa159ca4e97c7ea",
+      "gdop": "f64:4006e5de165e2770",
+      "pdop": "f64:4004426a7f2617ea",
+      "converged": true,
+      "ionosphere_applied": true,
+      "troposphere_applied": true,
+      "redundancy": 2
+    }
+  }
+}

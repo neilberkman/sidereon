@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "elements.to_state_ellipse",
+  "feature": "elements.classical",
+  "title": "The state of classical elements.",
+  "call": "elements.to_state",
+  "input": {
+    "semi_latus_rectum_km": 7500.0,
+    "eccentricity": 0.1,
+    "inclination_rad": 0.8726646259971648,
+    "right_ascension_rad": 0.6981317007977318,
+    "argument_of_perigee_rad": 0.5235987755982988,
+    "true_anomaly_rad": 1.0471975511965976
+  },
+  "options": {},
+  "expect": {
+    "values": {
+      "position_km": [
+        "f64:c0a70e83550f658a",
+        "f64:40ab7a5751de00dc",
+        "f64:40b55fbefb50e7e1"
+      ],
+      "velocity_km_s": [
+        "f64:c0187faeb35fbfbf",
+        "f64:c01270168dfa34a2",
+        "f64:3fdef3f82f54f011"
+      ]
+    }
+  }
+}

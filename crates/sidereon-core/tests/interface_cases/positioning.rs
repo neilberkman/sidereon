@@ -15,6 +15,9 @@ use sidereon_core::quality::{
     SolutionValidationError, SolutionValidationOptions,
 };
 use sidereon_core::rinex::observations::{ObservationFile, SignalPolicy};
+use sidereon_core::static_positioning::{
+    solve_static, StaticEpoch, StaticSolveError, StaticSolveOptions,
+};
 use sidereon_core::velocity::{
     self, VelocityError, VelocityObservable, VelocityObservation, VelocitySolveOptions,
 };
@@ -25,6 +28,7 @@ pub fn run(call: &str, input: &Members<'_>, options: &Members<'_>) -> Option<Out
     Some(match call {
         "spp.solve_rinex" => solve_rinex(input, options),
         "spp.solve_rows" => solve_rows(input, options),
+        "static.solve" => solve_static_rows(input, options),
         "spp.solve_assembled" => solve_assembled(input, options),
         "velocity.solve_doppler" => solve_doppler(input, options),
         "velocity.doppler_to_range_rate" => doppler_to_range_rate(input),
@@ -262,6 +266,46 @@ fn solve_rows(input: &Members<'_>, options: &Members<'_>) -> Outcome {
     solve_with_policy(&store, &inputs, true, policy(options))
         .map(solution)
         .map_err(policy_refusal)
+}
+
+fn static_refusal(error: StaticSolveError) -> Refusal {
+    match error {
+        StaticSolveError::EmptyEpochs => Refusal::input("epochs", error),
+        StaticSolveError::InvalidInput { field, .. } => Refusal::input(field, error),
+        StaticSolveError::EpochInput { source, .. } => spp_refusal(source),
+        StaticSolveError::DuplicateObservation { .. } => Refusal::input("observations", error),
+        StaticSolveError::Ut1OutsideCoverage(_) => Refusal::new("unsupported", error),
+        _ => Refusal::new("no_solution", error),
+    }
+}
+
+fn solve_static_rows(input: &Members<'_>, options: &Members<'_>) -> Outcome {
+    let store = navigation(input)?;
+    let mut epochs = Vec::new();
+    for epoch in input.list("epochs")? {
+        let epoch = Members::new("epochs", epoch.as_object());
+        epochs.push(StaticEpoch::from_solve_inputs(row_inputs(&epoch, options)?));
+        epoch.finish();
+    }
+    let mut solve = StaticSolveOptions::default();
+    if let Some(position) = options.try_array("initial_position_m") {
+        solve.initial_position_m = position;
+    }
+    solve.robust = robust(options)?;
+    if let Some(model) = troposphere_model(options) {
+        solve.troposphere_model = model;
+    }
+    let solved = solve_static(&store, &epochs, solve).map_err(static_refusal)?;
+    let clocks: Vec<f64> = solved.per_epoch_clock.iter().map(|c| c.clock_s).collect();
+    let used: Vec<Value> = solved.used_sats.iter().map(|list| tokens(list)).collect();
+    Ok(Values::from_iter([
+        (
+            "position_m".to_string(),
+            all_bits(&solved.position.as_array()),
+        ),
+        ("clocks_s".to_string(), all_bits(&clocks)),
+        ("used_satellites".to_string(), json!(used)),
+    ]))
 }
 
 fn fde_rows(input: &Members<'_>, options: &Members<'_>) -> Outcome {

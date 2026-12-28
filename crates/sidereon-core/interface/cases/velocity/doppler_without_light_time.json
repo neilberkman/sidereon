@@ -1,0 +1,132 @@
+{
+  "format": 1,
+  "id": "velocity.doppler_without_light_time",
+  "feature": "velocity.solve_doppler",
+  "title": "The correction for the signal time can be switched off.",
+  "call": "velocity.solve_doppler",
+  "input": {
+    "navigation": {
+      "file": "files/esbc_20200625.nav"
+    },
+    "observations": [
+      {
+        "satellite": "G02",
+        "doppler_hz": -3123.088,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G05",
+        "doppler_hz": -1037.205,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G07",
+        "doppler_hz": -1843.922,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G08",
+        "doppler_hz": 1958.974,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G09",
+        "doppler_hz": -3465.631,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G13",
+        "doppler_hz": 2501.209,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G15",
+        "doppler_hz": 3556.637,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G18",
+        "doppler_hz": 1196.887,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G21",
+        "doppler_hz": 2019.56,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G27",
+        "doppler_hz": 473.939,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G28",
+        "doppler_hz": 3227.634,
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "satellite": "G30",
+        "doppler_hz": 90.272,
+        "carrier_hz": 1575420000.0
+      }
+    ],
+    "time": {
+      "scale": "GPST",
+      "civil": [
+        2020,
+        6,
+        25,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "receiver_position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "options": {
+    "light_time": false
+  },
+  "expect": {
+    "values": {
+      "velocity_m_s": [
+        "f64:bf829f51ac192ff8",
+        "f64:bfa1ac740344559d",
+        "f64:bfbc553dda95b1a5"
+      ],
+      "speed_m_s": "f64:3fbdc52c9e8d938b",
+      "clock_drift_s_s": "f64:bdf7b73f03a6b808",
+      "used_satellites": [
+        "G02",
+        "G05",
+        "G07",
+        "G08",
+        "G09",
+        "G13",
+        "G15",
+        "G18",
+        "G21",
+        "G27",
+        "G28",
+        "G30"
+      ],
+      "residuals_m_s": [
+        "f64:bfb6d87e518d6620",
+        "f64:3f82cbb0e146c068",
+        "f64:bfa2431cd1307986",
+        "f64:bf5554defca0bb00",
+        "f64:3fa2a44a96e8cf9e",
+        "f64:3f85437abe48f938",
+        "f64:3fb1b08f5435bcd6",
+        "f64:3f8b60e839653120",
+        "f64:bf9212a132b34d24",
+        "f64:bf919e2f36399670",
+        "f64:3fadd70fa67ce9ee",
+        "f64:bfa241553b67b05c"
+      ]
+    }
+  }
+}

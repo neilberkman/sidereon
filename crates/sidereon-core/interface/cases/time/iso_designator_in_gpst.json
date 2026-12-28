@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "time.iso_designator_in_gpst",
+  "feature": "time.iso8601",
+  "title": "A UTC designator contradicts GPS time.",
+  "call": "time.parse_iso8601",
+  "input": {
+    "text": "2020-06-25T09:00:00Z",
+    "scale": "GPST"
+  },
+  "expect": {
+    "error": {
+      "kind": "parse"
+    }
+  }
+}

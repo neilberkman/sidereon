@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "id": "propagation.covariance_not_symmetric",
+  "feature": "propagation.covariance",
+  "title": "A covariance that is not symmetric is refused.",
+  "call": "propagation.covariance",
+  "input": {
+    "epoch_tdb_j2000_s": 646315200.0,
+    "position_km": [
+      7000.0,
+      0.0,
+      0.0
+    ],
+    "velocity_km_s": [
+      0.0,
+      7.546053290107541,
+      0.0
+    ],
+    "times_tdb_j2000_s": [
+      646315200.0,
+      646315260.0
+    ],
+    "covariance": [
+      [
+        0.01,
+        0.001,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.01,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.01,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1e-08,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1e-08,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1e-08
+      ]
+    ],
+    "covariance_frame": "rtn"
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input"
+    }
+  }
+}

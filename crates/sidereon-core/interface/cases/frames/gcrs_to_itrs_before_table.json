@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "id": "frames.gcrs_to_itrs_before_table",
+  "feature": "frames.gcrs_to_itrs",
+  "title": "A rotation of the Earth at a time before the table of UT1 is refused.",
+  "call": "frames.gcrs_to_itrs",
+  "input": {
+    "position_km": [
+      3700.0,
+      2015.0,
+      5309.0
+    ],
+    "time": {
+      "scale": "UTC",
+      "civil": [
+        1965,
+        1,
+        1,
+        0,
+        0
+      ],
+      "second": 0.0
+    },
+    "skyfield_arithmetic": false
+  },
+  "expect": {
+    "error": {
+      "kind": "unsupported"
+    }
+  }
+}

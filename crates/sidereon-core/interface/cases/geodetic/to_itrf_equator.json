@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "geodetic.to_itrf_equator",
+  "feature": "geodetic.to_itrf",
+  "title": "A point on the equator is at the equatorial radius.",
+  "call": "geodetic.to_itrf",
+  "input": {
+    "latitude_rad": 0.0,
+    "longitude_rad": 0.0,
+    "height_m": 0.0
+  },
+  "expect": {
+    "values": {
+      "position_m": [
+        "f64:415854a640000000",
+        "f64:0000000000000000",
+        "f64:0000000000000000"
+      ]
+    }
+  }
+}

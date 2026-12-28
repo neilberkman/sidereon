@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "rinex_obs.pseudoranges_unknown_epoch",
+  "feature": "rinex_obs.pseudoranges",
+  "title": "An epoch the file does not have is not found.",
+  "call": "rinex_obs.pseudoranges",
+  "input": {
+    "observations": {
+      "file": "files/esbc_20200625.rnx"
+    },
+    "epoch_index": 7
+  },
+  "expect": {
+    "error": {
+      "kind": "not_found"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "sp3.merge_other_system",
+  "feature": "sp3.merge",
+  "title": "A system without satellites in the products gives no satellites.",
+  "call": "sp3.merge",
+  "input": {
+    "products": [
+      {
+        "file": "files/cod_20260430.sp3"
+      },
+      {
+        "file": "files/gfz_20260430.sp3"
+      },
+      {
+        "file": "files/jpl_20260430.sp3"
+      }
+    ]
+  },
+  "options": {
+    "systems": [
+      "E"
+    ]
+  },
+  "expect": {
+    "values": {
+      "satellites": []
+    }
+  }
+}

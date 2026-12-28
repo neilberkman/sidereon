@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "id": "time.iso_leap_second",
+  "feature": "time.iso8601",
+  "title": "The leap second at the end of 2016.",
+  "call": "time.parse_iso8601",
+  "input": {
+    "text": "2016-12-31T23:59:60Z",
+    "scale": "UTC"
+  },
+  "expect": {
+    "values": {
+      "civil": [
+        2016,
+        12,
+        31,
+        23,
+        59
+      ],
+      "second": "f64:404e000000000000"
+    }
+  }
+}

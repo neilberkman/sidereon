@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "geodetic.from_itrf_station",
+  "feature": "geodetic.from_itrf",
+  "title": "A station in Denmark.",
+  "call": "geodetic.from_itrf",
+  "input": {
+    "position_m": [
+      3582105.291,
+      532589.7313,
+      5232754.8054
+    ]
+  },
+  "expect": {
+    "values": {
+      "latitude_rad": "f64:3feefe52e38eb221",
+      "longitude_rad": "f64:3fc2e489519b51f1",
+      "height_m": "f64:404dbcfd7d5fd27c"
+    }
+  }
+}
