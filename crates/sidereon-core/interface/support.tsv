@@ -1,0 +1,516 @@
+# Public items of the engine that are no feature of their own. `::*` stands for a whole module.
+item	reason
+DEFAULT_IMU_SIM_SEED	Constant behind a default, a limit or a format, for reference.
+DEFAULT_PARALLEL	Constant behind a default, a limit or a format, for reference.
+DEFAULT_TIME_SYNC_CHECKPOINT_CAPACITY	Constant behind a default, a limit or a format, for reference.
+DEFAULT_TIME_SYNC_IMU_CAPACITY	Constant behind a default, a limit or a format, for reference.
+Error	Error type of the calls that return it.
+ErrorMetricsError	Error type of the calls that return it.
+FUSION_STATE_CODEC_VERSION	Constant behind a default, a limit or a format, for reference.
+FrameCatalogError	Error type of the calls that return it.
+FrameValueError	Error type of the calls that return it.
+FusionStateCodecError	Error type of the calls that return it.
+GEOFENCE_BOUNDARY_TOLERANCE_M	Constant behind a default, a limit or a format, for reference.
+GeodesicError	Error type of the calls that return it.
+GeofenceError	Error type of the calls that return it.
+GeoidError	Error type of the calls that return it.
+GeoidLookupError	Error type of the calls that return it.
+ITRF2014_PMM_POLES	Constant behind a default, a limit or a format, for reference.
+ITRF2020_PMM_ORIGIN_RATE_BIAS	Constant behind a default, a limit or a format, for reference.
+ITRF2020_PMM_POLES	Constant behind a default, a limit or a format, for reference.
+InertialError	Error type of the calls that return it.
+MAD_GAUSSIAN_CONSISTENCY	Constant behind a default, a limit or a format, for reference.
+NGS_BIN_NODATA	Constant behind a default, a limit or a format, for reference.
+NGS_BIN_NODATA_NEG	Constant behind a default, a limit or a format, for reference.
+PLANAR_FAST_PATH_MAX_RADIUS_M	Constant behind a default, a limit or a format, for reference.
+PROJ_GTX_NODATA	Constant behind a default, a limit or a format, for reference.
+PrimitiveError	Error type of the calls that return it.
+ProjVgridshiftError	Error type of the calls that return it.
+Result	Error type of the calls that return it.
+SIDEREAL_DAY_NANOS	Constant behind a default, a limit or a format, for reference.
+SIDEREAL_DAY_SECONDS	Constant behind a default, a limit or a format, for reference.
+SatelliteIdError	Error type of the calls that return it.
+SbasPlError	Error type of the calls that return it.
+SbasSisError	Error type of the calls that return it.
+SbasSisError::sigma_m	Part of an error type.
+SbasSisError::variance_m2	Part of an error type.
+SiderealFilterError	Error type of the calls that return it.
+TERRESTRIAL_FRAME_CATALOG	Constant behind a default, a limit or a format, for reference.
+TrackError	Error type of the calls that return it.
+WGS84_NORMAL_GRAVITY_EQUATOR_MPS2	Constant behind a default, a limit or a format, for reference.
+WGS84_NORMAL_GRAVITY_POLE_MPS2	Constant behind a default, a limit or a format, for reference.
+WGS84_SOMIGLIANA_K	Constant behind a default, a limit or a format, for reference.
+acquisition::CandidateWalkError	Error type of the calls that return it.
+acquisition::CommonIssueError	Error type of the calls that return it.
+acquisition::DEFAULT_EXACT_CACHE_LOCK_TIMEOUT	Constant behind a default, a limit or a format, for reference.
+acquisition::DEFAULT_PRODUCT_REQUEST_ATTEMPTS	Constant behind a default, a limit or a format, for reference.
+acquisition::DEFAULT_PRODUCT_RETRY_WAIT	Constant behind a default, a limit or a format, for reference.
+acquisition::DEFAULT_PRODUCT_STALL_TIMEOUT	Constant behind a default, a limit or a format, for reference.
+acquisition::DEFAULT_PRODUCT_TOTAL_TIMEOUT	Constant behind a default, a limit or a format, for reference.
+acquisition::MAX_PRODUCT_REDIRECTS	Constant behind a default, a limit or a format, for reference.
+acquisition::MAX_PRODUCT_REQUEST_ATTEMPTS	Constant behind a default, a limit or a format, for reference.
+acquisition::ProductRequestRefusal	Error type of the calls that return it.
+acquisition::ProductRequestRefusal::code	Part of an error type.
+antex::AntexError	Error type of the calls that return it.
+antex::DEFAULT_RELATIVE_REFERENCE_ANTENNA	Constant behind a default, a limit or a format, for reference.
+antex::FieldError	Error type of the calls that return it.
+antex::FieldError::field	Part of an error type.
+antex::FieldError::reason	Part of an error type.
+araim::AraimError	Error type of the calls that return it.
+astro::AnomalyError	Error type of the calls that return it.
+astro::ElementsError	Error type of the calls that return it.
+astro::EquinoctialError	Error type of the calls that return it.
+astro::PropagationError	Error type of the calls that return it.
+astro::SpkError	Error type of the calls that return it.
+astro::almanac::AlmanacError	Error type of the calls that return it.
+astro::angles::AngleError	Error type of the calls that return it.
+astro::angles::normalize_geodetic_lon_rad	Unit conversion of one angle that other calls apply themselves.
+astro::angles::rad_to_deg_ref	Unit conversion of one angle that other calls apply themselves.
+astro::atmosphere::AtmosphereError	Error type of the calls that return it.
+astro::atmosphere::DEFAULT_AP	Constant behind a default, a limit or a format, for reference.
+astro::atmosphere::DEFAULT_F107	Constant behind a default, a limit or a format, for reference.
+astro::atmosphere::DEFAULT_F107A	Constant behind a default, a limit or a format, for reference.
+astro::atmosphere::MAX_ALTITUDE_KM	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::BEIDOU2_ON_TO_YS_BETA_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::BEIDOU2_YS_TO_ON_BETA_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::BEIDOU3_CAST_IGSO_TURN	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::BEIDOU3_CAST_MEO_TURN	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::BEIDOU3_SECM_BETA0_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GALILEO_FOC_TURN	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GALILEO_IOV_BETA_X_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GALILEO_IOV_BETA_Y_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GLONASS_M_DEFAULT_YAW_RATE_RAD_S	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GLONASS_M_SHADOW_LIMIT_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GPS_IIA_DEFAULT_YAW_BIAS_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GPS_IIF_DEFAULT_YAW_BIAS_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GPS_IIF_DEFAULT_YAW_RATE_RAD_S	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GPS_III_BETA_X_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GPS_III_BETA_Y_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GPS_IIR_DEFAULT_YAW_RATE_RAD_S	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GPS_SHADOW_LIMIT_RAD	Constant behind a default, a limit or a format, for reference.
+astro::attitude::gnss::GnssAttitudeError	Error type of the calls that return it.
+astro::attitude::gnss::GnssBlockError	Error type of the calls that return it.
+astro::bodies::BodyObservationError	Error type of the calls that return it.
+astro::bodies::ObserveError	Error type of the calls that return it.
+astro::bodies::SUN_MOON_SCAN_STEP_SECONDS	Constant behind a default, a limit or a format, for reference.
+astro::bodies::SunMoonError	Error type of the calls that return it.
+astro::body_frames::BodyFrameError	Error type of the calls that return it.
+astro::body_frames::BodyObserveError	Error type of the calls that return it.
+astro::body_frames::MOON_MEAN_RADIUS_KM	Constant behind a default, a limit or a format, for reference.
+astro::body_frames::MOON_ME_DE421_FRAME_ID	Constant behind a default, a limit or a format, for reference.
+astro::body_frames::MOON_ME_DE440_ME421_FRAME_ID	Constant behind a default, a limit or a format, for reference.
+astro::body_frames::MOON_PA_DE421_FRAME_ID	Constant behind a default, a limit or a format, for reference.
+astro::body_frames::MOON_PA_DE440_FRAME_ID	Constant behind a default, a limit or a format, for reference.
+astro::body_frames::NAIF_MOON_ID	Constant behind a default, a limit or a format, for reference.
+astro::body_frames::PckError	Error type of the calls that return it.
+astro::cdm::CdmError	Error type of the calls that return it.
+astro::cdm::CdmInputErrorKind	Error type of the calls that return it.
+astro::cdm::TextIssue	Why a CCSDS text value cannot be written; part of an error.
+astro::conjunction::ConjunctionError	Error type of the calls that return it.
+astro::constants::*	Constants of the models, for reference.
+astro::covariance::Covariance6Error	Error type of the calls that return it.
+astro::covariance::RtnFrameError	Error type of the calls that return it.
+astro::covariance::RtnFrameError::message	Part of an error type.
+astro::data::*	Built-in tables behind time scales and frames.
+astro::de::DeError	Error type of the calls that return it.
+astro::doppler::DopplerError	Error type of the calls that return it.
+astro::events::EventFinderError	Error type of the calls that return it.
+astro::events::eclipse::EclipseError	Error type of the calls that return it.
+astro::events::eclipse::ShadowGradientError	Error type of the calls that return it.
+astro::events::eclipse::WGS84_FLATTENING	Constant behind a default, a limit or a format, for reference.
+astro::events::root::RootError	Error type of the calls that return it.
+astro::events::season::SeasonError	Error type of the calls that return it.
+astro::forces::ECOM1_COEFFICIENT_COUNT	Constant behind a default, a limit or a format, for reference.
+astro::forces::ECOM2_D2B1_COEFFICIENT_COUNT	Constant behind a default, a limit or a format, for reference.
+astro::forces::ECOM2_D4B1_COEFFICIENT_COUNT	Constant behind a default, a limit or a format, for reference.
+astro::forces::EGM96_DEGREE_ORDER_36	Constant behind a default, a limit or a format, for reference.
+astro::forces::EGM96_EMBEDDED_MAX_DEGREE	Constant behind a default, a limit or a format, for reference.
+astro::forces::EGM96_EMBEDDED_MAX_ORDER	Constant behind a default, a limit or a format, for reference.
+astro::forces::EGM96_MU_KM3_S2	Constant behind a default, a limit or a format, for reference.
+astro::forces::EGM96_REFERENCE_RADIUS_KM	Constant behind a default, a limit or a format, for reference.
+astro::forces::IcgemError	Error type of the calls that return it.
+astro::forces::PERMANENT_TIDE_H0_M	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_POLE_TIDE_IMAG_COUPLING	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_POLE_TIDE_SCALE	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_A0_PER_M	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K20_IMAG	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K20_PLUS	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K20_REAL	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K21_IMAG	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K21_PLUS	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K21_REAL	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K22_IMAG	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K22_PLUS	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K22_REAL	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K30_REAL	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K31_REAL	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K32_REAL	Constant behind a default, a limit or a format, for reference.
+astro::forces::SOLID_EARTH_TIDE_K33_REAL	Constant behind a default, a limit or a format, for reference.
+astro::frames::nutation::NutationError	Error type of the calls that return it.
+astro::frames::nutation::build_skyfield_nutation_matrix	Matrices and series that the frame conversions are built from.
+astro::frames::nutation::skyfield_equation_of_the_equinoxes_complimentary_terms	Matrices and series that the frame conversions are built from.
+astro::frames::nutation::skyfield_fundamental_arguments	Matrices and series that the frame conversions are built from.
+astro::frames::nutation::skyfield_iau2000a_radians	Matrices and series that the frame conversions are built from.
+astro::frames::nutation::skyfield_mean_obliquity_radians	Matrices and series that the frame conversions are built from.
+astro::frames::precession::PrecessionError	Error type of the calls that return it.
+astro::frames::precession::build_icrs_to_j2000	Matrices and series that the frame conversions are built from.
+astro::frames::precession::compute_skyfield_precession_matrix	Matrices and series that the frame conversions are built from.
+astro::frames::transforms::FrameTransformError	Error type of the calls that return it.
+astro::frames::transforms::mat3_vec3_mul	Matrices and series that the frame conversions are built from.
+astro::frames::transforms::polar_motion_matrix	Matrices and series that the frame conversions are built from.
+astro::integrators::tableau::*	Coefficients of an integrator, behind the propagator.
+astro::iod::IodError	Error type of the calls that return it.
+astro::lambert::LambertError	Error type of the calls that return it.
+astro::math::*	Numerical building blocks, such as linear algebra and statistics, behind other features.
+astro::observation::ObservationError	Error type of the calls that return it.
+astro::oem::OemError	Error type of the calls that return it.
+astro::oem::OemInputErrorKind	Error type of the calls that return it.
+astro::oem::OemStateLineError	Error type of the calls that return it.
+astro::omm::OmmError	Error type of the calls that return it.
+astro::omm::OmmInputErrorKind	Error type of the calls that return it.
+astro::opm::OpmError	Error type of the calls that return it.
+astro::opm::OpmInputErrorKind	Error type of the calls that return it.
+astro::passes::LookAngleError	Error type of the calls that return it.
+astro::passes::PassError	Error type of the calls that return it.
+astro::propagator::AnalyticPropagationError	Error type of the calls that return it.
+astro::propagator::DecayError	Error type of the calls that return it.
+astro::propagator::dense_output::DenseOutputError	Error type of the calls that return it.
+astro::rf::RfError	Error type of the calls that return it.
+astro::sgp4::DecayLatchedError	Error type of the calls that return it.
+astro::sgp4::Error	Error type of the calls that return it.
+astro::sgp4::Sgp4InputErrorKind	Error type of the calls that return it.
+astro::sgp4::TleFitError	Error type of the calls that return it.
+astro::space_weather::SpaceWeatherError	Error type of the calls that return it.
+astro::spk::NAIF_INERTIAL_FRAMES	Constant behind a default, a limit or a format, for reference.
+astro::tca::DEFAULT_CATALOG_GRID_MEMORY_BYTES	Constant behind a default, a limit or a format, for reference.
+astro::tca::DEFAULT_TCA_POSITION_COVARIANCE_KM2	Constant behind a default, a limit or a format, for reference.
+astro::tca::TcaCatalogSatelliteError	Error type of the calls that return it.
+astro::tca::TcaError	Error type of the calls that return it.
+astro::tca::TcaObject	Names the satellite that an error of a screening call is about.
+astro::tdm::TdmError	Error type of the calls that return it.
+astro::tdm::TdmInputErrorKind	Error type of the calls that return it.
+astro::time::BDT_EPOCH_JD	Constant behind a default, a limit or a format, for reference.
+astro::time::BDT_EPOCH_JDN	Constant behind a default, a limit or a format, for reference.
+astro::time::BDT_EPOCH_MJD	Constant behind a default, a limit or a format, for reference.
+astro::time::CCSDS_AGENCY_1950_EPOCH_MJD	Constant behind a default, a limit or a format, for reference.
+astro::time::CCSDS_EPOCH_JD	Constant behind a default, a limit or a format, for reference.
+astro::time::CCSDS_EPOCH_MJD	Constant behind a default, a limit or a format, for reference.
+astro::time::CcsdsTimeError	Error type of the calls that return it.
+astro::time::CoverageError	Error type of the calls that return it.
+astro::time::GLONASST_MINUS_UTC_S	Constant behind a default, a limit or a format, for reference.
+astro::time::GPS_EPOCH_JD	Constant behind a default, a limit or a format, for reference.
+astro::time::GPS_EPOCH_JDN	Constant behind a default, a limit or a format, for reference.
+astro::time::GPS_EPOCH_MJD	Constant behind a default, a limit or a format, for reference.
+astro::time::ISO8601_GUARANTEED_FRACTIONAL_DIGITS	Constant behind a default, a limit or a format, for reference.
+astro::time::ISO8601_LEAP_SECOND_GUARANTEED_FRACTIONAL_DIGITS	Constant behind a default, a limit or a format, for reference.
+astro::time::ISO8601_MAX_FIXED_FRACTIONAL_DIGITS	Constant behind a default, a limit or a format, for reference.
+astro::time::Iso8601Error	Error type of the calls that return it.
+astro::time::Iso8601Error::position	Part of an error type.
+astro::time::J2000_UNIX_SECONDS	Constant behind a default, a limit or a format, for reference.
+astro::time::TCG_TCB_REFERENCE_JD	Constant behind a default, a limit or a format, for reference.
+astro::time::TDB_TCB_OFFSET_TDB0_S	Constant behind a default, a limit or a format, for reference.
+astro::time::TDB_TCB_RATE_L_B	Constant behind a default, a limit or a format, for reference.
+astro::time::TT_TCG_RATE_L_G	Constant behind a default, a limit or a format, for reference.
+astro::time::TimeConversionError	Error type of the calls that return it.
+astro::time::TimeConversionError::field	Part of an error type.
+astro::time::TimeModelError	Error type of the calls that return it.
+astro::time::TimeOffsetError	Error type of the calls that return it.
+astro::time::TimeOffsetError::code	Part of an error type.
+astro::time::TimeOffsetErrorCode	Error type of the calls that return it.
+astro::time::TimeOffsetErrorCode::from_label	Part of an error type.
+astro::time::TimeOffsetErrorCode::label	Part of an error type.
+astro::time::TimeScaleInputErrorKind	Error type of the calls that return it.
+astro::time::TimeScaleInputErrorKind::from_label	Part of an error type.
+astro::time::TimeScaleInputErrorKind::label	Part of an error type.
+astro::time::UNIX_EPOCH_JD	Constant behind a default, a limit or a format, for reference.
+astro::time::UNIX_EPOCH_JDN	Constant behind a default, a limit or a format, for reference.
+astro::time::UNIX_EPOCH_MJD	Constant behind a default, a limit or a format, for reference.
+astro::time::civil::J2000_JULIAN_DAY_NUMBER	Constant behind a default, a limit or a format, for reference.
+astro::time::civil::J2000_MIDNIGHT_JD	Constant behind a default, a limit or a format, for reference.
+astro::time::civil::J2000_MJD	Constant behind a default, a limit or a format, for reference.
+astro::time::civil::J2000_NOON_OFFSET_S	Constant behind a default, a limit or a format, for reference.
+astro::time::civil::MJD_EPOCH_JDN	Constant behind a default, a limit or a format, for reference.
+astro::time::civil::MJD_JD_OFFSET	Constant behind a default, a limit or a format, for reference.
+astro::time::convert::J2000_TO_BDT_EPOCH_WHOLE_S	Constant behind a default, a limit or a format, for reference.
+astro::time::days_in_month	Calendar arithmetic of single fields that the conversions of an instant apply themselves.
+astro::time::eop::EopFileError	Error type of the calls that return it.
+astro::time::gps_coord::GPS_EPOCH_TO_J2000_WHOLE_S	Constant behind a default, a limit or a format, for reference.
+astro::time::is_leap_year	Calendar arithmetic of single fields that the conversions of an instant apply themselves.
+astro::time::second_of_day	Calendar arithmetic of single fields that the conversions of an instant apply themselves.
+astro::time::second_of_day_from_instant	Calendar arithmetic of single fields that the conversions of an instant apply themselves.
+astro::tle::MAX_NUMERIC_TLE_CATALOG_NUMBER	Constant behind a default, a limit or a format, for reference.
+astro::tle::MAX_TLE_CATALOG_NUMBER	Constant behind a default, a limit or a format, for reference.
+astro::tle::TleError	Error type of the calls that return it.
+atmosphere::IonexCoverageError	Error type of the calls that return it.
+atmosphere::IonexEpochError	Error type of the calls that return it.
+atmosphere::NIELL_MIN_MAPPING_ELEVATION_RAD	Constant behind a default, a limit or a format, for reference.
+atmosphere::TROPO_MIN_MAPPING_ELEVATION_RAD	Constant behind a default, a limit or a format, for reference.
+atmosphere::TecGridError	Error type of the calls that return it.
+atmosphere::TecSamplesError	Error type of the calls that return it.
+bias::BiasError	Error type of the calls that return it.
+bias::SINEX_BIAS_SLOPE_DENOMINATOR_S	Constant behind a default, a limit or a format, for reference.
+broadcast_comparison::DEFAULT_MAX_WINDOW_EPOCHS	Constant behind a default, a limit or a format, for reference.
+broadcast_fit::BroadcastFitError	Error type of the calls that return it.
+broadcast_fit::BroadcastQuantizeError	Error type of the calls that return it.
+broadcast_fit::GPS_CNAV_A_REF_M	Constant behind a default, a limit or a format, for reference.
+broadcast_fit::GPS_CNAV_OMEGA_DOT_REF_SEMICIRCLES_S	Constant behind a default, a limit or a format, for reference.
+carrier_phase::CarrierPhaseError	Error type of the calls that return it.
+carrier_phase::DEFAULT_GF_THRESHOLD_M	Constant behind a default, a limit or a format, for reference.
+carrier_phase::DEFAULT_HATCH_WINDOW_CAP	Constant behind a default, a limit or a format, for reference.
+carrier_phase::DEFAULT_MIN_ARC_GAP_S	Constant behind a default, a limit or a format, for reference.
+carrier_phase::DEFAULT_MW_THRESHOLD_CYCLES	Constant behind a default, a limit or a format, for reference.
+carrier_phase::FREQ_EPSILON_HZ	Constant behind a default, a limit or a format, for reference.
+clock_stability::AllanError	Error type of the calls that return it.
+clock_stability::PowerLawNoiseError	Error type of the calls that return it.
+combinations::IonosphereFreeError	Error type of the calls that return it.
+constants::*	Constants of the models, for reference.
+constellation::ConstellationError	Error type of the calls that return it.
+data::DataCatalogError	Error type of the calls that return it.
+data::ExactProductSetError	Error type of the calls that return it.
+data::HgtConversionError	Error type of the calls that return it.
+data::PRODUCT_CACHE_LAYOUT_ROOT	Constant behind a default, a limit or a format, for reference.
+dgnss::DgnssError	Error type of the calls that return it.
+dgnss::DgnssPolicyError	Error type of the calls that return it.
+dop::DopError	Error type of the calls that return it.
+ephemeris::ContinuityOptionsError	Error type of the calls that return it.
+ephemeris::DEFAULT_CLOCK_MIN_COMMON	Constant behind a default, a limit or a format, for reference.
+ephemeris::DEFAULT_GAP_THRESHOLD_FACTOR	Constant behind a default, a limit or a format, for reference.
+ephemeris::DEFAULT_MAX_SAMPLE_ROWS	Constant behind a default, a limit or a format, for reference.
+ephemeris::ExactSp3ValidationError	Error type of the calls that return it.
+ephemeris::LnavRecordError	Error type of the calls that return it.
+ephemeris::MergeToleranceError	Error type of the calls that return it.
+ephemeris::OBSERVABLE_STATE_MISSING_POSITION_ECEF_M	Constant behind a default, a limit or a format, for reference.
+ephemeris::ObservablesError	Error type of the calls that return it.
+ephemeris::OrbitFitError	Error type of the calls that return it.
+ephemeris::OrbitFitOptionsError	Error type of the calls that return it.
+ephemeris::OrbitParameterFitError	Error type of the calls that return it.
+ephemeris::PreciseInterpolantError	Error type of the calls that return it.
+ephemeris::PreciseInterpolantStoreError	Error type of the calls that return it.
+ephemeris::PreciseSamplesError	Error type of the calls that return it.
+ephemeris::PreciseStoreEpochError	Error type of the calls that return it.
+ephemeris::SP3_MERGE_INPUT_ID_PREFIX	Constant behind a default, a limit or a format, for reference.
+ephemeris::SP3_MERGE_INPUT_SCHEMA_VERSION	Constant behind a default, a limit or a format, for reference.
+ephemeris::STATE_PARAMETER_NAMES	Constant behind a default, a limit or a format, for reference.
+ephemeris::Sp3EpochIntervalError	Error type of the calls that return it.
+ephemeris::Sp3MergeInputIdentityError	Error type of the calls that return it.
+ephemeris::Sp3WriteError	Error type of the calls that return it.
+estimation::EstimateError	Error type of the calls that return it.
+exact_cache::EXACT_CACHE_CONTROL_DIRECTORY	Constant behind a default, a limit or a format, for reference.
+exact_cache::EXACT_CACHE_MARKER_FILENAME	Constant behind a default, a limit or a format, for reference.
+exact_cache::EXACT_CACHE_SCHEMA_VERSION	Constant behind a default, a limit or a format, for reference.
+exact_cache::ExactCacheError	Error type of the calls that return it.
+exact_cache::ExactCachePruneError	Error type of the calls that return it.
+fusion::ERROR_ACCEL_BIAS_INDEX	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_ACCEL_SCALE_INDEX	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_ATTITUDE_INDEX	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_GYRO_BIAS_INDEX	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_GYRO_SCALE_INDEX	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_MOUNTING_MISALIGNMENT_INDEX	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_MOUNTING_MISALIGNMENT_STATE_COUNT	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_POSITION_INDEX	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_STATE_DIMENSION_15	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_STATE_DIMENSION_21	Constant behind a default, a limit or a format, for reference.
+fusion::ERROR_VELOCITY_INDEX	Constant behind a default, a limit or a format, for reference.
+fusion::FusionError	Error type of the calls that return it.
+fusion::TIGHT_CLOCK_BIAS_OFFSET	Constant behind a default, a limit or a format, for reference.
+fusion::TIGHT_CLOCK_DRIFT_OFFSET	Constant behind a default, a limit or a format, for reference.
+fusion::TIGHT_CLOCK_STATE_COUNT	Constant behind a default, a limit or a format, for reference.
+fusion::config::RANDOM_WALK_BIAS_TAU_S	Constant behind a default, a limit or a format, for reference.
+geodetic_time_series::GeodeticTimeSeriesError	Error type of the calls that return it.
+geometry::DEFAULT_MAX_SERIES_SAMPLES	Constant behind a default, a limit or a format, for reference.
+geometry::Error	Error type of the calls that return it.
+gnss_almanac::AlmanacError	Error type of the calls that return it.
+gnss_almanac::SEMICIRCLE_TO_RAD	Constant behind a default, a limit or a format, for reference.
+gnss_almanac::SEM_NOMINAL_INCLINATION_SEMICIRCLES	Constant behind a default, a limit or a format, for reference.
+has::HAS_CLOCK_DO_NOT_USE	Constant behind a default, a limit or a format, for reference.
+has::HAS_CLOCK_INVALID	Constant behind a default, a limit or a format, for reference.
+has::HAS_CODE_BIAS_INVALID	Constant behind a default, a limit or a format, for reference.
+has::HAS_ORBIT_ALONG_CROSS_INVALID	Constant behind a default, a limit or a format, for reference.
+has::HAS_ORBIT_RADIAL_INVALID	Constant behind a default, a limit or a format, for reference.
+has::HAS_PHASE_BIAS_INVALID	Constant behind a default, a limit or a format, for reference.
+igs_erp::ErpError	Error type of the calls that return it.
+igs_erp::IGS_ERP_ARCSEC_TO_RAD	Constant behind a default, a limit or a format, for reference.
+igs_erp::UT1R_TERM_COUNT	Constant behind a default, a limit or a format, for reference.
+igs_erp::UT1S_TERM_COUNT	Constant behind a default, a limit or a format, for reference.
+ils::DEFAULT_CANDIDATE_LIMIT	Constant behind a default, a limit or a format, for reference.
+ils::IlsError	Error type of the calls that return it.
+ils::LambdaSearchError	Error type of the calls that return it.
+ils::MAX_LAMBDA_SEARCH_ITERATIONS	Constant behind a default, a limit or a format, for reference.
+integrity::IntegrityError	Error type of the calls that return it.
+navigation::lnav::LnavError	Error type of the calls that return it.
+navigation::lnav::PREAMBLE	Constant behind a default, a limit or a format, for reference.
+navigation::lnav::SUBFRAME_LENGTH	Constant behind a default, a limit or a format, for reference.
+navigation::lnav::WORD_LENGTH	Constant behind a default, a limit or a format, for reference.
+nmea::NmeaError	Error type of the calls that return it.
+observables::NOMINAL_SIGNAL_FLIGHT_TIME_S	Constant behind a default, a limit or a format, for reference.
+observables::ObservablesInputErrorKind	Error type of the calls that return it.
+observables::j2000_seconds_from_split	Conversion of a split Julian date that the prediction calls apply themselves.
+observation_qc::DEFAULT_CLOCK_JUMP_THRESHOLD_S	Constant behind a default, a limit or a format, for reference.
+observation_qc::ObservationQcError	Error type of the calls that return it.
+orbit::DEFAULT_MAX_SOURCE_STEPS	Constant behind a default, a limit or a format, for reference.
+orbit::Error	Error type of the calls that return it.
+orbit::MIN_SAMPLES	Constant behind a default, a limit or a format, for reference.
+orbit::PiecewiseOrbitError	Error type of the calls that return it.
+orbit::ReducedOrbitError	Error type of the calls that return it.
+orbit::ReducedOrbitSourceError	Error type of the calls that return it.
+orbit_scoring::DEFAULT_VELOCITY_HALF_STEP_S	Constant behind a default, a limit or a format, for reference.
+orbit_scoring::MIN_VELOCITY_HALF_STEP_S	Constant behind a default, a limit or a format, for reference.
+orbit_scoring::OrbitScoreError	Error type of the calls that return it.
+positioning::DEFAULT_HUBER_K	Constant behind a default, a limit or a format, for reference.
+positioning::DEFAULT_ROBUST_MAX_OUTER	Constant behind a default, a limit or a format, for reference.
+positioning::DEFAULT_ROBUST_OUTER_TOL_M	Constant behind a default, a limit or a format, for reference.
+positioning::DEFAULT_ROBUST_SCALE_FLOOR_M	Constant behind a default, a limit or a format, for reference.
+positioning::DEFAULT_WITH_GEODETIC	Constant behind a default, a limit or a format, for reference.
+positioning::ELEVATION_MASK_RAD	Constant behind a default, a limit or a format, for reference.
+positioning::Error	Error type of the calls that return it.
+positioning::FallbackError	Error type of the calls that return it.
+positioning::FallbackPolicyError	Error type of the calls that return it.
+positioning::FdeError	Error type of the calls that return it.
+positioning::FdeSppError	Error type of the calls that return it.
+positioning::MAX_COARSE_SEARCH_SEEDS	Constant behind a default, a limit or a format, for reference.
+positioning::RinexSppError	Error type of the calls that return it.
+positioning::RtklibSppError	Error type of the calls that return it.
+positioning::SolvePolicyError	Error type of the calls that return it.
+positioning::SppError	Error type of the calls that return it.
+positioning::SppInputErrorKind	Error type of the calls that return it.
+positioning::StaticReferenceModeError	Error type of the calls that return it.
+positioning::StaticReferenceStationError	Error type of the calls that return it.
+positioning::StaticSolveError	Error type of the calls that return it.
+ppp_corrections::NUM_OCEAN_CONSTITUENTS	Constant behind a default, a limit or a format, for reference.
+ppp_corrections::PppCorrectionsError	Error type of the calls that return it.
+precise_positioning::CycleSlipConfigError	Error type of the calls that return it.
+precise_positioning::CycleSlipError	Error type of the calls that return it.
+precise_positioning::DEFAULT_IONOSPHERIC_SHELL_HEIGHT_M	Constant behind a default, a limit or a format, for reference.
+precise_positioning::DEFAULT_MINIMUM_ARC_LENGTH	Constant behind a default, a limit or a format, for reference.
+precise_positioning::DEFAULT_RUNNING_STATISTIC_K_FACTOR	Constant behind a default, a limit or a format, for reference.
+precise_positioning::ELECTRONS_PER_TECU_M2	Constant behind a default, a limit or a format, for reference.
+precise_positioning::FixedSolveError	Error type of the calls that return it.
+precise_positioning::FloatSolveError	Error type of the calls that return it.
+precise_positioning::KinematicSolveError	Error type of the calls that return it.
+precise_positioning::PppAutoInitError	Error type of the calls that return it.
+precise_positioning::PppFilterError	Error type of the calls that return it.
+precise_positioning::RaimError	Error type of the calls that return it.
+precise_positioning::RaimFdeError	Error type of the calls that return it.
+precise_positioning::TEC_GROUP_DELAY_COEFFICIENT	Constant behind a default, a limit or a format, for reference.
+precise_positioning::TecError	Error type of the calls that return it.
+precise_positioning::VMF_SITE_MAX_SAMPLES	Constant behind a default, a limit or a format, for reference.
+precise_positioning::VMF_SITE_SINGLE_SAMPLE_CLAMP_DAYS	Constant behind a default, a limit or a format, for reference.
+precise_positioning::VelocitySolveError	Error type of the calls that return it.
+precise_positioning::WideLanePrepError	Error type of the calls that return it.
+precise_positioning::defaults::AMBIGUITY_TOLERANCE_M	Constant behind a default, a limit or a format, for reference.
+precise_positioning::defaults::CLOCK_TOLERANCE_M	Constant behind a default, a limit or a format, for reference.
+precise_positioning::defaults::MAX_ITERATIONS	Constant behind a default, a limit or a format, for reference.
+precise_positioning::defaults::POSITION_TOLERANCE_M	Constant behind a default, a limit or a format, for reference.
+precise_positioning::defaults::RATIO_THRESHOLD	Constant behind a default, a limit or a format, for reference.
+precise_positioning::defaults::ZTD_TOLERANCE_M	Constant behind a default, a limit or a format, for reference.
+prediction_quality::DEFAULT_GRID_LATITUDE_BANDS	Constant behind a default, a limit or a format, for reference.
+prediction_quality::DEFAULT_GRID_LONGITUDES	Constant behind a default, a limit or a format, for reference.
+prediction_quality::MAX_GRID_RECEIVERS	Constant behind a default, a limit or a format, for reference.
+prediction_quality::MAX_SPAN_EPOCHS	Constant behind a default, a limit or a format, for reference.
+prediction_quality::PredictionQualityError	Error type of the calls that return it.
+quality::DEFAULT_FDE_MAX_EXCLUSION_RMS_M	Constant behind a default, a limit or a format, for reference.
+quality::DEFAULT_P_FA	Constant behind a default, a limit or a format, for reference.
+quality::DEFAULT_VARIANCE_A_M	Constant behind a default, a limit or a format, for reference.
+quality::DEFAULT_VARIANCE_B_M	Constant behind a default, a limit or a format, for reference.
+quality::FDE_MIN_CANDIDATE_SATELLITES	Constant behind a default, a limit or a format, for reference.
+quality::FDE_MIN_OBSERVATIONS	Constant behind a default, a limit or a format, for reference.
+quality::QualityError	Error type of the calls that return it.
+quality::SolutionValidationError	Error type of the calls that return it.
+quality::normality::NormalityError	Error type of the calls that return it.
+rinex::clock::RinexClockError	Error type of the calls that return it.
+rinex::nav::NavParseError	Error type of the calls that return it.
+rinex::nav::NavWriteError	Error type of the calls that return it.
+rinex::observations::CYCLE_SLIP_FLAG	Constant behind a default, a limit or a format, for reference.
+rinex::observations::RinexObsWriteError	Error type of the calls that return it.
+rinex::qc::HeaderEditError	Error type of the calls that return it.
+rtcm::FRAME_OVERHEAD	Constant behind a default, a limit or a format, for reference.
+rtcm::GLONASS_CODE_PHASE_BIAS_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::IGS_SSR_MESSAGE_NUMBER	Constant behind a default, a limit or a format, for reference.
+rtcm::LEGACY_PHASE_RANGE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::LEGACY_PSEUDORANGE_DIFFERENCE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::LLI_HALF_CYCLE	Constant behind a default, a limit or a format, for reference.
+rtcm::LLI_LOSS_OF_LOCK	Constant behind a default, a limit or a format, for reference.
+rtcm::MAX_BODY_LEN	Constant behind a default, a limit or a format, for reference.
+rtcm::MSM4_FINE_PHASE_RANGE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::MSM4_FINE_PSEUDORANGE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::MSM7_FINE_PHASE_RANGE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::MSM7_FINE_PSEUDORANGE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::MSM_FINE_PHASE_RANGE_RATE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::MSM_ROUGH_PHASE_RANGE_RATE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::MSM_ROUGH_RANGE_INVALID	Constant behind a default, a limit or a format, for reference.
+rtcm::PREAMBLE	Constant behind a default, a limit or a format, for reference.
+rtcm::RESIDUAL_GRID_POINTS	Constant behind a default, a limit or a format, for reference.
+rtcm::RtcmConversionError	Error type of the calls that return it.
+rtcm::RtcmEncodeError	Error type of the calls that return it.
+rtcm::RtcmFieldEncoding	Names the part of an RTCM message that an error is about.
+rtcm::RtcmRecordKind	Names the part of an RTCM message that an error is about.
+rtk::CodeSmoothingError	Error type of the calls that return it.
+rtk::CycleSlipPrepError	Error type of the calls that return it.
+rtk::DoubleDifferenceError	Error type of the calls that return it.
+rtk::IonosphereFreeBaselineError	Error type of the calls that return it.
+rtk::WideLaneError	Error type of the calls that return it.
+rtk_filter::FILTER_STATE_VERSION	Constant behind a default, a limit or a format, for reference.
+rtk_filter::FilterStateValidationError	Error type of the calls that return it.
+rtk_filter::FixedSolveError	Error type of the calls that return it.
+rtk_filter::FloatSolveError	Error type of the calls that return it.
+rtk_filter::MovingBaselineError	Error type of the calls that return it.
+rtk_filter::MovingBaselineSequenceError	Error type of the calls that return it.
+rtk_filter::RTKLIB_MAXSAT	Constant behind a default, a limit or a format, for reference.
+rtk_filter::ReceiverAntennaError	Error type of the calls that return it.
+rtk_filter::RelposError	Error type of the calls that return it.
+rtk_filter::RtkArcError	Error type of the calls that return it.
+rtk_filter::RtkInputErrorKind	Error type of the calls that return it.
+rtk_filter::RtkIonosphereFreeArcError	Error type of the calls that return it.
+rtk_filter::RtkRinexArcError	Error type of the calls that return it.
+rtk_filter::RtkStaticArcError	Error type of the calls that return it.
+rtk_filter::RtkWideLaneArcError	Error type of the calls that return it.
+rtk_filter::RtkWideLaneFixedArcError	Error type of the calls that return it.
+rtk_filter::UpdateError	Error type of the calls that return it.
+rtk_filter::ValidatedFixedSolveError	Error type of the calls that return it.
+rtk_filter::defaults::AMBIGUITY_TOL_M	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::APPLY_TROPOSPHERE	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::CODE_SIGMA_M	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::HOLD_SIGMA_M	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::MAX_ITERATIONS	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::MIN_AMBIGUITY_EPOCHS	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::PARTIAL_MIN_AMBIGUITIES	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::PHASE_SIGMA_M	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::POSITION_TOL_M	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::RATIO_THRESHOLD	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::SAGNAC	Constant behind a default, a limit or a format, for reference.
+rtk_filter::defaults::WIDE_LANE_MIN_EPOCHS	Constant behind a default, a limit or a format, for reference.
+sat_metadata::SatMetadataError	Error type of the calls that return it.
+satellite_events::SatelliteEventError	Error type of the calls that return it.
+sbas::SBAS_GIVE_VARIANCE_M2	Constant behind a default, a limit or a format, for reference.
+sbas::SBAS_UDRE_VARIANCE_M2	Constant behind a default, a limit or a format, for reference.
+sbas::SbasEncodeError	Error type of the calls that return it.
+sbas_pl::SBAS_IONOSPHERE_SHELL_HEIGHT_KM	Constant behind a default, a limit or a format, for reference.
+scenario::DEFAULT_MAX_SCENARIO_EPOCHS	Constant behind a default, a limit or a format, for reference.
+scenario::DEFAULT_SCENARIO_SEED	Constant behind a default, a limit or a format, for reference.
+scenario::SCENARIO_ENGINE_VERSION	Constant behind a default, a limit or a format, for reference.
+scenario::SCENARIO_SCHEMA_VERSION	Constant behind a default, a limit or a format, for reference.
+scenario::ScenarioError	Error type of the calls that return it.
+signal::CA_CHIP_RATE_HZ	Constant behind a default, a limit or a format, for reference.
+signal::CA_CODE_LENGTH	Constant behind a default, a limit or a format, for reference.
+signal::DEFAULT_MAX_REPLICA_SAMPLES	Constant behind a default, a limit or a format, for reference.
+signal::SignalError	Error type of the calls that return it.
+signal::analysis::BETZ_L1_RECEIVER_BANDWIDTH_HZ	Constant behind a default, a limit or a format, for reference.
+signal::analysis::REFERENCE_CHIP_RATE_HZ	Constant behind a default, a limit or a format, for reference.
+signal::analysis::SignalAnalysisError	Error type of the calls that return it.
+source_localization::SourceLocalizationError	Error type of the calls that return it.
+ssr::SSR_MAX_CLOCK_CORRECTION_M	Constant behind a default, a limit or a format, for reference.
+ssr::SSR_MAX_ORBIT_CORRECTION_M	Constant behind a default, a limit or a format, for reference.
+staleness::DEFAULT_MAX_STALENESS_DAYS	Constant behind a default, a limit or a format, for reference.
+staleness::SelectionError	Error type of the calls that return it.
+terrain::DtedTileError	Error type of the calls that return it.
+terrain_horizon::HorizonMaskError	Error type of the calls that return it.
+terrain_store::TERRAIN_STORE_NULL_POSTING	Constant behind a default, a limit or a format, for reference.
+terrain_store::TerrainDatumError	Error type of the calls that return it.
+terrain_store::TerrainStoreError	Error type of the calls that return it.
+tides::BlqParseErrorKind	Error type of the calls that return it.
+tides::BlqWriteErrorKind	Error type of the calls that return it.
+tides::OCEAN_LOADING_CONSTITUENTS	Constant behind a default, a limit or a format, for reference.
+tides::TideError	Error type of the calls that return it.
+tides::TideInputErrorKind	Error type of the calls that return it.
+tolerances::*	Limits inside the numerical methods, for reference.
+velocity::VelocityError	Error type of the calls that return it.
