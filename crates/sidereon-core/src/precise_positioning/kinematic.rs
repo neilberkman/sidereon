@@ -409,6 +409,9 @@ pub fn correct_kinematic_state(
     validate_state(state)?;
     validate_covariance_shape_and_values(covariance_m2, state.dimension())?;
     validate_measurement_config(config)?;
+    if super::repeated_observation(epoch).is_some() {
+        return Err(repeated_observation_error());
+    }
     let float_state = float_state_from_kinematic(state);
     let corrections = &config.corrections;
     let (placeable, mut unplaced_observations) =
@@ -523,7 +526,11 @@ fn validate_ordered_epochs(
     let time_scale = source.observable_time_scale();
     let mut previous_t_rx_j2000_s = None;
     for epoch in epochs {
-        super::validate_epoch(epoch, time_scale).map_err(kinematic_error_from_float)?;
+        super::validate_epoch(epoch, time_scale).map_err(|error| match error {
+            // Of an epoch alone, this is an ambiguity or satellite named twice.
+            FloatSolveError::MissingAmbiguity(_) => repeated_observation_error(),
+            other => kinematic_error_from_float(other),
+        })?;
         if epoch.observations.is_empty() {
             return Err(KinematicSolveError::InvalidInput {
                 field: "kinematic PPP epoch observations",
@@ -761,6 +768,13 @@ fn validate_finite_matrix(
         validate_finite_slice(row, field)?;
     }
     Ok(())
+}
+
+fn repeated_observation_error() -> KinematicSolveError {
+    KinematicSolveError::InvalidInput {
+        field: "kinematic PPP epoch observations",
+        reason: "must not name an ambiguity or a satellite twice",
+    }
 }
 
 fn kinematic_error_from_row(error: PppRowError) -> KinematicSolveError {
@@ -1843,6 +1857,41 @@ mod tests {
 
     fn geocentre_float_config() -> super::super::FloatSolveConfig {
         float_config_from_kinematic(&driver_config(KinematicState::default()))
+    }
+
+    #[test]
+    fn an_ambiguity_or_satellite_named_twice_is_refused() {
+        let (source, epochs, _) = geocentre_static_arc();
+        let refused = KinematicSolveError::InvalidInput {
+            field: "kinematic PPP epoch observations",
+            reason: "must not name an ambiguity or a satellite twice",
+        };
+        for ambiguity_id in ["G02", "G02#2"] {
+            let mut epochs = epochs.clone();
+            let mut second = epochs[1].observations[1].clone();
+            second.ambiguity_id = ambiguity_id.to_string();
+            epochs[1].observations.push(second);
+            assert_eq!(
+                solve_kinematic_ppp(&source, &epochs, KinematicConfig::default()),
+                Err(refused.clone())
+            );
+
+            let config = KinematicConfig::default();
+            let mut state = config.initial_state.clone();
+            let mut covariance_m2 = config.initial_covariance_m2.clone();
+            let error = correct_kinematic_state(
+                &source,
+                1,
+                &epochs[1],
+                &mut state,
+                &mut covariance_m2,
+                &config,
+            )
+            .expect_err("named twice");
+            assert_eq!(error, refused);
+            assert_eq!(state, config.initial_state);
+            assert_eq!(covariance_m2, config.initial_covariance_m2);
+        }
     }
 
     /// The default filter starts at the geocentre. With no option reading the local

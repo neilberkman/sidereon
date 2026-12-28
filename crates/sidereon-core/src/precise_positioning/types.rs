@@ -20,6 +20,10 @@ use crate::tropo::Met;
 use crate::{GnssSatelliteId, GnssSystem};
 
 /// One ionosphere-free code/phase observation in a static PPP epoch.
+///
+/// An epoch has one observation of a satellite, or one of each of its signals
+/// with an ambiguity id of its own and different [`Self::signals`] or carrier
+/// frequencies. The solves refuse any other repetition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloatObservation {
     /// Physical satellite used for ephemeris lookup.
@@ -1934,7 +1938,11 @@ pub enum FloatSolveError {
         required_observations: usize,
     },
     /// An estimated ambiguity id was absent when an update or fixed conversion
-    /// required it.
+    /// required it, or an epoch names it twice, or an epoch names its satellite
+    /// twice without two signals: two observations of one satellite in an epoch
+    /// have their own ambiguity ids and state different
+    /// [`FloatObservation::signals`] or carrier frequencies. The id is that of
+    /// the later observation.
     MissingAmbiguity(String),
     /// An enabled correction lookup did not contain the required datum.
     MissingCorrection {
@@ -1990,7 +1998,10 @@ impl core::fmt::Display for FloatSolveError {
                 f,
                 "PPP SSR bias exclusion left out {excluded_observations} observations and retained {retained_observations}; at least {required_observations} are required"
             ),
-            Self::MissingAmbiguity(id) => write!(f, "missing PPP ambiguity {id}"),
+            Self::MissingAmbiguity(id) => write!(
+                f,
+                "PPP ambiguity {id} is missing, or an epoch names it or its satellite twice"
+            ),
             Self::MissingCorrection {
                 satellite_id,
                 correction,

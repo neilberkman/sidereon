@@ -408,6 +408,84 @@ fn ppp_elevation_cutoff_arc() -> (FakeSource, Vec<FloatEpoch>, FloatState, Vec<S
     (source, epochs, state, low_sats)
 }
 
+#[test]
+fn an_ambiguity_or_satellite_named_twice_is_refused_with_its_name() {
+    let (source, epochs, state, _) = ppp_elevation_cutoff_arc();
+    let solve = |epochs: &[FloatEpoch], state: &FloatState| {
+        solve_float_epochs(&source, epochs, state.clone(), ppp_cutoff_config(None))
+    };
+    let refused = |id: &str| Err(FloatSolveError::MissingAmbiguity(id.to_string()));
+    let with_second = |change: &dyn Fn(&mut FloatObservation)| {
+        let mut epochs = epochs.clone();
+        let mut second = epochs[1].observations[2].clone();
+        change(&mut second);
+        epochs[1].observations.push(second);
+        epochs
+    };
+
+    // The same observation again, and another satellite with its ambiguity id.
+    assert_eq!(solve(&with_second(&|_| {}), &state), refused("G03"));
+    let borrowed = with_second(&|obs| {
+        obs.sat = gps(7);
+        obs.satellite_id = "G07".to_string();
+    });
+    assert_eq!(solve(&borrowed, &state), refused("G03"));
+    // The satellite under another ambiguity id, by either of its names.
+    let split = with_second(&|obs| obs.ambiguity_id = "G03#2".to_string());
+    assert_eq!(solve(&split, &state), refused("G03#2"));
+    let renamed = with_second(&|obs| {
+        obs.satellite_id = "other".to_string();
+        obs.ambiguity_id = "other".to_string();
+    });
+    assert_eq!(solve(&renamed, &state), refused("other"));
+    assert_eq!(
+        solve(&split, &state).unwrap_err().to_string(),
+        "PPP ambiguity G03#2 is missing, or an epoch names it or its satellite twice"
+    );
+
+    let mut one_clock = state.clone();
+    one_clock.clocks_m.truncate(1);
+    assert_eq!(
+        solve_float_epoch(
+            &source,
+            split[1].clone(),
+            one_clock,
+            ppp_cutoff_config(None)
+        ),
+        refused("G03#2")
+    );
+}
+
+#[test]
+fn two_signals_of_one_satellite_are_solved() {
+    let (source, epochs, mut state, _) = ppp_elevation_cutoff_arc();
+    let by_frequency = |first: &mut FloatObservation, second: &mut FloatObservation| {
+        (first.freq1_hz, first.freq2_hz) = (1_575.42e6, 1_227.60e6);
+        (second.freq1_hz, second.freq2_hz) = (1_575.42e6, 1_176.45e6);
+    };
+    let by_codes = |first: &mut FloatObservation, second: &mut FloatObservation| {
+        first.signals = Some(observation_signals("1C", "2W"));
+        second.signals = Some(observation_signals("1C", "2L"));
+    };
+    for state_signals in [
+        &by_frequency as &dyn Fn(&mut FloatObservation, &mut FloatObservation),
+        &by_codes,
+    ] {
+        let mut epochs = epochs.clone();
+        for epoch in &mut epochs {
+            let mut second = epoch.observations[2].clone();
+            second.ambiguity_id = "G03#2".to_string();
+            state_signals(&mut epoch.observations[2], &mut second);
+            epoch.observations.push(second);
+        }
+        state.ambiguities_m = initial_ambiguities(&epochs);
+        let solution = solve_float_epochs(&source, &epochs, state.clone(), ppp_cutoff_config(None))
+            .expect("two signals of G03");
+        assert!(solution.ambiguities_m.contains_key("G03"));
+        assert!(solution.ambiguities_m.contains_key("G03#2"));
+    }
+}
+
 fn ppp_cutoff_config(cutoff_deg: Option<f64>) -> FloatSolveConfig {
     FloatSolveConfig {
         weights: MeasurementWeights {
