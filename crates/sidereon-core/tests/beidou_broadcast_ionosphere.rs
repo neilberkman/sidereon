@@ -349,7 +349,7 @@ fn a_set_of_zeros_in_the_product_counts_as_none() {
     assert_eq!(single(&zero, &stating(&inputs, zeros)), expected);
     let set_of_2004 = Some(KlobucharCoeffs::GPS_2004_01_01);
     let moved = distance_m(single(&zero, &stating(&inputs, set_of_2004)), expected);
-    assert!((moved - 0.511).abs() < 0.03, "{moved} m");
+    assert!((moved - 0.5112).abs() < 1.0e-3, "{moved} m");
 
     let epochs = [
         StaticEpoch::from_solve_inputs(inputs.clone()),

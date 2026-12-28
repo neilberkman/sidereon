@@ -5858,9 +5858,9 @@ mod tests {
     // at the inter-center spread level, RMS < 2 cm and max < 5 cm over 88 cells.
     //
     // The third center is the IGS combination with a made-up displacement of 15 mm in
-    // every record (`fixtures-generators/sp3_third_center/made_up_center.py`), so the
-    // comparison tests CODE and GFZ and the mean, not the third center. The sources,
-    // trims and digests of the files are in `tests/fixtures/sp3/PROVENANCE.md`.
+    // every record (`fixtures-generators/sp3_third_center/made_up_center.py`), so it is
+    // near the expected result by itself. CODE and GFZ alone therefore have to pass the
+    // same gate. The sources, trims and digests of the files are in `tests/fixtures/sp3/PROVENANCE.md`.
     #[cfg(sidereon_repo_tests)]
     #[test]
     fn merge_agrees_with_published_igs_combined_within_cm() {
@@ -5875,18 +5875,25 @@ mod tests {
         let third = load("made_up_center_20261200945_02H30M_15M.sp3");
         let igs = load("IGS0OPSFIN_20261200945_02H30M_15M_ORB.SP3");
 
-        let (merged, report) =
-            merge(&[cod, gfz, third], &MergeOptions::default()).expect("multi-center merge");
+        assert_eq!(MergeOptions::default().min_agree, 2);
+        assert_centers_agree_with_igs(&[cod.clone(), gfz.clone()], &igs);
+        assert_centers_agree_with_igs(&[cod, gfz, third], &igs);
+    }
 
-        // All three centers agree at the 0.5 m position tolerance: nothing
-        // quarantined, every cell a 3-source consensus.
+    #[cfg(sidereon_repo_tests)]
+    fn assert_centers_agree_with_igs(centers: &[Sp3], igs: &Sp3) {
+        let (merged, report) =
+            merge(centers, &MergeOptions::default()).expect("a product of the analysis centers");
+
+        // The centers agree at the 0.5 m position tolerance: nothing
+        // quarantined, every cell a consensus of all.
         assert!(
             report.quarantined.is_empty(),
             "centers should agree: {:?}",
             report.quarantined
         );
-        // A clean 3-source consensus everywhere: no gap-fills, no rejected
-        // outliers, and every accepted cell backed by all three centers.
+        // A clean consensus everywhere: no gap-fills, no rejected
+        // outliers, and every accepted cell backed by all centers.
         assert!(
             report.single_source.is_empty(),
             "{:?}",
@@ -5898,8 +5905,11 @@ mod tests {
             report.position_outliers
         );
         assert!(
-            report.agreement.iter().all(|a| a.position_members == 3),
-            "every agreement cell should be a 3-source consensus"
+            report
+                .agreement
+                .iter()
+                .all(|a| a.position_members == centers.len()),
+            "every agreement cell should be a consensus of all sources"
         );
 
         let mut igs_idx: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
