@@ -9,6 +9,7 @@ use crate::constants::C_M_S;
 pub use crate::dop::{dop, Dop, DopError, LineOfSight};
 use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::id::GnssSystem;
+use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 pub use crate::quality::{
     spp_robust_fde_driver, FdeError, FdeOptions, FdeResult, FdeSppError, FdeSppOptions,
     FdeUnresolved, FdeUnresolvedReason,
@@ -699,6 +700,202 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
     ) -> f64 {
         self.ephemeris
             .ephemeris_variance_at_epoch_query(sat, state_epoch, selection_epoch)
+    }
+}
+
+/// The states and clocks of the ephemeris that the source delegates to. The
+/// broadcast context has no part in them.
+impl<E: EphemerisSource + ObservableEphemerisSource + ?Sized> ObservableEphemerisSource
+    for RinexSppSource<'_, E>
+{
+    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
+        ObservableEphemerisSource::observable_time_scale(self.ephemeris)
+    }
+
+    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+        ObservableEphemerisSource::extrapolates_at_j2000_s(self.ephemeris, sat, t_j2000_s)
+    }
+
+    fn allows_extrapolation(&self) -> bool {
+        ObservableEphemerisSource::allows_extrapolation(self.ephemeris)
+    }
+
+    fn observable_state_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<ObservableState, ObservablesError> {
+        ObservableEphemerisSource::observable_state_at_j2000_s(self.ephemeris, sat, t_j2000_s)
+    }
+
+    fn try_observable_state_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<crate::astro::time::Validated<ObservableState>, ObservablesError> {
+        ObservableEphemerisSource::try_observable_state_at_j2000_s(self.ephemeris, sat, t_j2000_s)
+    }
+
+    fn ssr_corrections(&self) -> Option<&dyn crate::ssr::SsrCorrectionSource> {
+        ObservableEphemerisSource::ssr_corrections(self.ephemeris)
+    }
+
+    fn clock_includes_relativity(&self) -> bool {
+        ObservableEphemerisSource::clock_includes_relativity(self.ephemeris)
+    }
+
+    fn single_frequency_group_delay_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> Option<f64> {
+        ObservableEphemerisSource::single_frequency_group_delay_s(self.ephemeris, sat, t_j2000_s)
+    }
+
+    fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
+        ObservableEphemerisSource::clock_relativity_s(self.ephemeris, sat, t_j2000_s)
+    }
+
+    fn observable_state_group_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<(ObservableState, Option<f64>), ObservablesError> {
+        ObservableEphemerisSource::observable_state_group_delay_at_j2000_s(
+            self.ephemeris,
+            sat,
+            t_j2000_s,
+        )
+    }
+
+    fn try_observable_state_group_delay_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Result<crate::astro::time::Validated<(ObservableState, Option<f64>)>, ObservablesError>
+    {
+        ObservableEphemerisSource::try_observable_state_group_delay_at_j2000_s(
+            self.ephemeris,
+            sat,
+            t_j2000_s,
+        )
+    }
+
+    fn try_observable_state_group_delay_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+    ) -> Result<crate::astro::time::Validated<(ObservableState, Option<f64>)>, ObservablesError>
+    {
+        ObservableEphemerisSource::try_observable_state_group_delay_selected_at_j2000_s(
+            self.ephemeris,
+            sat,
+            t_j2000_s,
+            selection_j2000_s,
+        )
+    }
+
+    fn velocity_selected_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+    ) -> Option<Result<[f64; 3], ObservablesError>> {
+        ObservableEphemerisSource::velocity_selected_at_j2000_s(
+            self.ephemeris,
+            sat,
+            t_j2000_s,
+            selection_j2000_s,
+        )
+    }
+
+    fn velocity_selected_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+    ) -> Result<[f64; 3], ObservablesError> {
+        ObservableEphemerisSource::velocity_selected_at_epoch_query(
+            self.ephemeris,
+            sat,
+            epoch,
+            selection_j2000_s,
+        )
+    }
+
+    fn velocity_selected_for_code_at_epoch_query(
+        &self,
+        sat: GnssSatelliteId,
+        epoch: &crate::astro::time::ExactEpochQuery,
+        selection_j2000_s: f64,
+        code: PseudorangeCode,
+    ) -> Result<[f64; 3], ObservablesError> {
+        ObservableEphemerisSource::velocity_selected_for_code_at_epoch_query(
+            self.ephemeris,
+            sat,
+            epoch,
+            selection_j2000_s,
+            code,
+        )
+    }
+
+    fn try_observable_transmit_epoch_clock_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+        selection_j2000_s: f64,
+    ) -> Result<crate::astro::time::Validated<Option<f64>>, ObservablesError> {
+        ObservableEphemerisSource::try_observable_transmit_epoch_clock_s(
+            self.ephemeris,
+            sat,
+            t_j2000_s,
+            selection_j2000_s,
+        )
+    }
+
+    fn velocity_at_j2000_s(
+        &self,
+        sat: GnssSatelliteId,
+        t_j2000_s: f64,
+    ) -> Option<Result<[f64; 3], ObservablesError>> {
+        ObservableEphemerisSource::velocity_at_j2000_s(self.ephemeris, sat, t_j2000_s)
+    }
+
+    fn observable_states_at_j2000_s(
+        &self,
+        satellites: &[GnssSatelliteId],
+        epochs_j2000_s: &[f64],
+    ) -> Result<crate::observables::ObservableStateBatch, ObservablesError> {
+        ObservableEphemerisSource::observable_states_at_j2000_s(
+            self.ephemeris,
+            satellites,
+            epochs_j2000_s,
+        )
+    }
+
+    fn observable_states_at_shared_j2000_s(
+        &self,
+        satellites: &[GnssSatelliteId],
+        epoch_j2000_s: f64,
+    ) -> crate::observables::ObservableStateBatch {
+        ObservableEphemerisSource::observable_states_at_shared_j2000_s(
+            self.ephemeris,
+            satellites,
+            epoch_j2000_s,
+        )
+    }
+
+    fn predict_batch(
+        &self,
+        requests: &[crate::observables::PredictRequest],
+        options: crate::observables::PredictOptions,
+    ) -> Vec<Result<crate::observables::PredictedObservables, ObservablesError>> {
+        ObservableEphemerisSource::predict_batch(self.ephemeris, requests, options)
+    }
+
+    fn predict_batch_with_media(
+        &self,
+        requests: &[crate::observables::PredictRequest],
+        options: crate::observables::MediaPredictOptions<'_>,
+    ) -> Vec<Result<crate::observables::MediaPredictedObservables, ObservablesError>> {
+        ObservableEphemerisSource::predict_batch_with_media(self.ephemeris, requests, options)
     }
 }
 
