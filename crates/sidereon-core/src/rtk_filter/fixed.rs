@@ -20,7 +20,7 @@ use super::float::{
     solve_dd_normal_into, validate_float_solve_opts, FloatBaselineSolution, FloatResidual,
     FloatSolveError, FloatSolveOpts, FloatSolveScratch, FloatSolveStatus, SolveOutcome,
 };
-use super::model::{float_only_set, satellite_system};
+use super::model::{float_only_set, repeated_epoch_ambiguity, repeated_id, satellite_system};
 use super::search::{
     covariance_m_to_cycles, covariance_submatrix, empty_integer_search_meta, float_cycles_for_ids,
     float_only_ambiguity_ids, partial_meta, search_ambiguity_ids, search_partial_fixed_ambiguities,
@@ -309,7 +309,8 @@ pub enum FixedSolveError {
     /// `search_ambiguity_ids` maps the integer lattice resolver's error here.
     Ils(crate::ils::IlsError),
     /// A float ambiguity lookup, row builder, or search helper found no supplied
-    /// value for the required id.
+    /// value for the required id, or the ambiguity ids, the float values or an
+    /// epoch name it twice.
     MissingAmbiguity(String),
     /// Covariance conversion, float-cycle conversion, or fixed-meter conversion
     /// found no wavelength for the id in the supplied scale map.
@@ -343,7 +344,9 @@ impl core::fmt::Display for FixedSolveError {
         match self {
             Self::Float(error) => write!(f, "RTK float prerequisite failed: {error}"),
             Self::Ils(error) => write!(f, "RTK integer ambiguity search failed: {error}"),
-            Self::MissingAmbiguity(id) => write!(f, "missing RTK ambiguity {id}"),
+            Self::MissingAmbiguity(id) => {
+                write!(f, "RTK ambiguity {id} is missing or is named twice")
+            }
             Self::MissingWavelength(id) => write!(f, "missing RTK wavelength for ambiguity {id}"),
             Self::MissingOffset(id) => write!(f, "missing RTK offset for ambiguity {id}"),
             Self::InvalidCovarianceDimensions => {
@@ -522,6 +525,13 @@ fn solve_fixed_baseline_with_normal(
         ambiguities_m: float_ambiguities_m,
         covariance_m: float_covariance_m,
     } = float_prior;
+
+    if let Some(id) = repeated_id(ambiguity_ids.iter().map(String::as_str))
+        .or_else(|| repeated_id(float_ambiguities_m.iter().map(|(id, _)| id.as_str())))
+        .or_else(|| epochs.iter().find_map(repeated_epoch_ambiguity))
+    {
+        return Err(FixedSolveError::MissingAmbiguity(id.to_string()));
+    }
 
     let n_ambiguities = ambiguity_ids.len();
     if float_covariance_m.len() != n_ambiguities * n_ambiguities {

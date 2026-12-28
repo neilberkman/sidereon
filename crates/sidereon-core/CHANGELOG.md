@@ -56,6 +56,8 @@ All notable changes to `sidereon-core` are documented here.
 
 <!-- entries of 4.16.0 -->
 
+- An RTK ambiguity that is named twice is an error with its name. One of the two columns or measurements was taken for both, and the baseline could be wrong without an error. `rtk_filter::update_epoch` and `solve_float_baseline` give `MissingAmbiguityColumn` for the ids of the state or of the call and for the measurements of an epoch, `solve_fixed_baseline` gives `MissingAmbiguity`, for the float values too. The texts of these errors say so.
+- `rtk_filter::update_epoch` refuses a state whose `version` is not `FILTER_STATE_VERSION` (`UpdateError::InvalidInput`, field `state.version`). It took any version.
 - A matrix without rows is an error: `fusion::reproject_covariance_psd`, `validate_covariance_matrix`, `covariance_is_positive_semidefinite` and `joseph_covariance_update` give `FusionError::InvalidInput`, `astro::math::portable::thin_svd` its error text. They panicked. `portable::solve_lu`, `solve_cholesky` and `cholesky_lower_dynamic` give `None` for a matrix that has no rows or is not square, and for a right-hand side of another length.
 - Options without an effect are refused where they are stated with a value other than the default. They were ignored. Leave them at their default:
   - `ephemeris::merge`: `MergePrecedenceScope::SatelliteArc` with mean or median combination (`Error::InvalidInput`). It applies to `MergeCombine::Precedence`. Records of merges made before with both are still read and verified.

@@ -57,6 +57,9 @@ pub struct SatMeas {
 /// Each non-reference satellite differences against the reference of its own
 /// system (the first byte of the satellite id); a one-element `references` is
 /// the historical single-system epoch.
+///
+/// The solvers refuse an epoch in which two measurements name the same
+/// single-difference ambiguity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Epoch {
     /// Reference measurements present in this epoch, with one selected
@@ -203,6 +206,25 @@ pub(super) fn single_difference_variance(
             2.0 * (sigma_m * sigma_m + sigma_m * sigma_m / (sin_el * sin_el))
         }
     }
+}
+
+/// The first id that the list names a second time.
+pub(super) fn repeated_id<'a>(ids: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    ids.clone()
+        .enumerate()
+        .find(|&(index, id)| ids.clone().take(index).any(|earlier| earlier == id))
+        .map(|(_, id)| id)
+}
+
+/// The first ambiguity that two measurements of the epoch name.
+pub(super) fn repeated_epoch_ambiguity(epoch: &Epoch) -> Option<&str> {
+    repeated_id(
+        epoch
+            .references
+            .iter()
+            .chain(&epoch.nonref)
+            .map(|measurement| measurement.sd_ambiguity_id.as_str()),
+    )
 }
 
 pub(super) fn range_m(sat: [f64; 3], recv: [f64; 3]) -> f64 {

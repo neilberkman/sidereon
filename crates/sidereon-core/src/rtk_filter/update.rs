@@ -31,8 +31,8 @@ use crate::astro::math::linear::{
 use super::antenna::ReceiverAntennaCorrections;
 use super::float::FloatResidual;
 use super::model::{
-    float_only_set, is_float_only_system, satellite_system, system_of, Epoch, MeasModel, RowKind,
-    SatMeas,
+    float_only_set, is_float_only_system, repeated_epoch_ambiguity, repeated_id, satellite_system,
+    system_of, Epoch, MeasModel, RowKind, SatMeas,
 };
 use super::normal::{fold_hold_block_with_ambiguities, fold_measurement_block_indices};
 #[cfg(test)]
@@ -42,7 +42,9 @@ use super::rows::{
     DdRowScratch, EpochRowsScratch,
 };
 use super::search::{search_result_from_ils, IntegerSearchMeta, IntegerStatus};
-use super::state::{FilterState, FilterStateValidationError, FilterStateValidationKind};
+use super::state::{
+    FilterState, FilterStateValidationError, FilterStateValidationKind, FILTER_STATE_VERSION,
+};
 use super::BlockFoldScratch;
 use super::{AmbiguityScale, MeasContext, ReceiverAntennaError};
 use crate::ambiguity::AmbiguityId;
@@ -749,7 +751,8 @@ pub enum UpdateError {
     /// A non-reference satellite's constellation has no reference this epoch
     /// (or a held ambiguity's constellation has no reference in the state).
     MissingSystemReference(String),
-    /// An ambiguity needed by the epoch is not present in the state column set.
+    /// An ambiguity has no column of its own: the epoch needs one that is not in
+    /// the state column set, or the state or the epoch names one twice.
     MissingAmbiguityColumn(String),
     /// A target ambiguity has no wavelength entry.
     MissingWavelength(String),
@@ -793,7 +796,7 @@ impl core::fmt::Display for UpdateError {
                 write!(f, "missing RTK reference satellite for constellation {system}")
             }
             Self::MissingAmbiguityColumn(id) => {
-                write!(f, "missing RTK ambiguity column {id}")
+                write!(f, "RTK ambiguity {id} has no column or is named twice")
             }
             Self::MissingWavelength(id) => write!(f, "missing RTK wavelength for ambiguity {id}"),
             Self::MissingOffset(id) => write!(f, "missing RTK offset for ambiguity {id}"),
@@ -1600,6 +1603,10 @@ pub(super) fn propagate_baseline_mean(state: &mut FilterState, epoch: &Epoch, op
 /// single-difference ambiguity columns, seeds them from phase-code, runs the
 /// iterated information update, searches unheld DD ambiguities with LAMBDA, and
 /// persists accepted fixed ambiguities into the returned [`FilterState`].
+///
+/// A state whose version is not [`FILTER_STATE_VERSION`] is refused with
+/// [`UpdateError::InvalidInput`], and a state or an epoch that names an
+/// ambiguity twice with [`UpdateError::MissingAmbiguityColumn`].
 pub fn update_epoch(
     state: FilterState,
     epoch: &Epoch,
@@ -1627,7 +1634,18 @@ pub fn update_epoch_with_scratch(
     opts: &UpdateOpts,
     scratch: &mut RtkFilterScratch,
 ) -> Result<EpochUpdate, UpdateError> {
+    if state.version != FILTER_STATE_VERSION {
+        return Err(invalid_update_option(
+            "state.version",
+            super::RtkInputErrorKind::OutOfRange,
+        ));
+    }
     state.validate_for_update().map_err(invalid_state)?;
+    if let Some(id) = repeated_id(state.sd_ambiguity_ids.iter().map(String::as_str))
+        .or_else(|| repeated_epoch_ambiguity(epoch))
+    {
+        return Err(UpdateError::MissingAmbiguityColumn(id.to_string()));
+    }
     validate_update_opts(opts)?;
     let ctx = MeasContext {
         base,

@@ -10,7 +10,8 @@ use crate::estimation::substrate::parameters::ParameterLayout;
 use crate::validate;
 
 /// Schema version of the serialized filter state. Bump on any layout change so a
-/// keyed stream processor can migrate persisted state.
+/// keyed stream processor can migrate persisted state. The update refuses a
+/// state of another version.
 ///
 /// v3: `reference_sat: String` became `references: BTreeMap<String, String>`
 /// (per-system double-difference references, keyed by constellation letter).
@@ -34,14 +35,15 @@ pub const FILTER_STATE_VERSION: u16 = 3;
 ///   assume the carried information is propagated forward untouched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FilterState {
-    /// Serialization schema version.
+    /// Serialization schema version, [`FILTER_STATE_VERSION`].
     pub version: u16,
     /// Per-system double-difference reference single-difference ambiguity ids,
     /// keyed by constellation letter (`"G" -> "G04"`). Each non-reference
     /// satellite differences against its own system's reference; there are no
     /// cross-system double differences.
     pub references: BTreeMap<String, String>,
-    /// Single-difference ambiguity ids, in information-matrix column order.
+    /// Single-difference ambiguity ids, in information-matrix column order, each
+    /// once.
     pub sd_ambiguity_ids: Vec<String>,
     /// Baseline estimate (metres, ECEF delta rover - base).
     pub baseline_m: [f64; 3],
