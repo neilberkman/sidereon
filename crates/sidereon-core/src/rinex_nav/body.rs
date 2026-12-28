@@ -14,6 +14,7 @@ use super::frames::{
 };
 use super::geo::parse_sbas_block;
 use super::header::{self, HeaderIssue, NavHeader};
+use super::version;
 use super::{
     is_record_start, is_v2_numeric_record_start, nav_message_from_v4_token, parse_cnav_block,
     parse_glonass_block, parse_keplerian_block, parse_v4_eph_marker, parse_v4_marker,
@@ -214,7 +215,7 @@ impl NavEntry {
         }
     }
 
-    fn satellite_token(&self) -> String {
+    pub(super) fn satellite_token(&self) -> String {
         let marker_token = |satellite| marker_satellite(satellite).trim_end().to_string();
         match &self.item {
             NavItem::Ephemeris(record) => record.satellite_id.to_string(),
@@ -317,7 +318,12 @@ impl NavFile {
     /// assert!(file(NavVersion::new(3, 5)).check_entry(&entry).is_err());
     /// ```
     pub fn check_entry(&self, entry: &NavEntry) -> Result<(), super::NavWriteError> {
-        super::write::entry_lines(entry, &self.header).map(|_| ())
+        super::write::entry_lines(
+            entry,
+            &self.header,
+            super::write::read_version(&self.header),
+        )
+        .map(|_| ())
     }
 
     /// Header records whose values could not be read. Each record is kept verbatim in
@@ -418,7 +424,11 @@ impl NavFile {
                 }
                 return Some(error.clone());
             }
-            if let Some(error) = entry.departures.first() {
+            if let Some(error) = entry
+                .departures
+                .iter()
+                .find(|error| !version::is_of_another_version(error))
+            {
                 return Some(error.clone());
             }
         }
@@ -722,11 +732,20 @@ pub(crate) fn is_v4_frame_marker(line: &str) -> bool {
 /// Decode one block (not stray) of a file of `version` and `file_type`. The block's
 /// line numbers and text are set by the caller.
 pub(crate) fn decode_block(block: &[&str], version: NavVersion, file_type: char) -> NavEntry {
-    if version.major >= 4 {
+    let mut entry = if version.major >= 4 {
         decode_v4_frame(block, version)
     } else {
         decode_v2_v3_record(block, version, file_type)
-    }
+    };
+    let first_line = block.first().copied().unwrap_or("");
+    let satellite = entry.satellite_token();
+    entry.departures.extend(version::departures(
+        first_line,
+        &entry.item,
+        &satellite,
+        version,
+    ));
+    entry
 }
 
 fn entry(
@@ -923,7 +942,7 @@ fn decode_v4_frame(block: &[&str], version: NavVersion) -> NavEntry {
 
 /// What a frame marker states after its message token, which is a part of it: the
 /// message subtype.
-fn v4_subtype<'a>(marker: &'a str, msg_token: &str) -> &'a str {
+pub(super) fn v4_subtype<'a>(marker: &'a str, msg_token: &str) -> &'a str {
     let end = msg_token.as_ptr() as usize - marker.as_ptr() as usize + msg_token.len();
     marker[end..].trim()
 }

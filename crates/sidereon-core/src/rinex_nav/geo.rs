@@ -22,6 +22,8 @@ pub struct SbasRecord {
     /// Relative frequency bias `aGf1` (seconds per second).
     pub af1_s_s: f64,
     /// Transmission time of message, seconds of GPS week, as stated; `None` when blank.
+    /// RINEX 2.10 and earlier state seconds of the GPS day. The writer converts it by the
+    /// day of the epoch, as [`GlonassRecord::message_frame_time_s`](super::GlonassRecord).
     pub message_frame_time_s: Option<f64>,
     /// ECEF position at `t0` (meters).
     pub pos_m: [f64; 3],

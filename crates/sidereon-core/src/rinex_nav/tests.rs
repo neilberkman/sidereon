@@ -6250,7 +6250,7 @@ fn glonass_and_sbas_record_velocities_match_rtklib_ephpos_at_split_epochs() {
 // RINEX navigation field and record format tests.
 // ---------------------------------------------------------------------------
 
-fn all_nav_fixture_paths() -> Vec<&'static str> {
+pub(super) fn all_nav_fixture_paths() -> Vec<&'static str> {
     vec![
         concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -7193,7 +7193,8 @@ fn navic_l1_ionosphere_frames_and_markers_without_a_number_are_read_and_written(
         klobuchar("I10 L1NV KLOB", 9, 3.0e-8),
         nequick("I   L1NV NEQN"),
         nequick("I10 L1NV NEQN"),
-    );
+    )
+    .replacen("4.00", "4.02", 1);
     let mut file = parse_nav_file(&text).expect("read");
     assert_eq!(encode_nav_file(&file).expect("encode"), text);
     assert!(file.departures().is_empty());
@@ -8024,7 +8025,11 @@ fn rinex_2_gps_and_glonass_files_are_read() {
     rebuilt.entries.push(NavEntry::new(NavItem::Glonass(v2[0])));
     let written = encode_nav_file(&rebuilt).expect("encode built");
     assert!(written.contains("\n 1 20  6 24 23 15  0.0"));
-    assert_eq!(parse_glonass(&written).expect("reparse"), v2);
+    // The lines state a second of the week, which is one of the day in RINEX 2.
+    let mut expected = v2[0];
+    assert_eq!(expected.message_frame_time_s, Some(342_000.0));
+    expected.message_frame_time_s = Some(82_800.0);
+    assert_eq!(parse_glonass(&written).expect("reparse"), vec![expected]);
 }
 
 /// A RINEX 2 `N` file's PRN 93-97 are QZSS 193-197 (`J01`..`J05`), as RTKLIB reads
@@ -9393,6 +9398,13 @@ fn broadcast_fields_without_a_place_are_refused() {
             let mut record = *base;
             set(&mut record);
             for version in WRITTEN_VERSIONS {
+                let mut record = record;
+                if let Some(cnav) = record.cnav.as_mut() {
+                    if version < NavVersion::new(4, 2) {
+                        // The flag word is new in RINEX 4.02.
+                        cnav.flags = None;
+                    }
+                }
                 if record.message.is_cnav_family() && version.major < 4 {
                     assert_refused(version, NavItem::Ephemeris(record), "RINEX 4");
                 } else if has(record.satellite_id.system, record.message) {
@@ -9546,11 +9558,11 @@ fn cnav_values_that_change_are_refused() {
         record.cnav = Some(cnav);
         if field == "cnav.top" && cnav.top.system == TimeScale::Gpst {
             // A time of week rounds to the digits of its column.
-            let version = NavHeader::new(NavVersion::new(4, 0));
+            let version = NavHeader::new(NavVersion::new(4, 2));
             assert!(write_and_read(&NavEntry::new(NavItem::Ephemeris(record)), &version).is_ok());
             continue;
         }
-        assert_refused(NavVersion::new(4, 0), NavItem::Ephemeris(record), field);
+        assert_refused(NavVersion::new(4, 2), NavItem::Ephemeris(record), field);
     }
 }
 
@@ -10025,7 +10037,7 @@ fn every_number_is_refused_by_name_or_read_back() {
     ]);
     for record in &records {
         let versions: &[NavVersion] = if record.message.is_cnav_family() {
-            &[NavVersion::new(4, 0)]
+            &[NavVersion::new(4, 2)]
         } else {
             &[NavVersion::new(3, 4), NavVersion::new(4, 0)]
         };

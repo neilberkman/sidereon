@@ -32,6 +32,7 @@ use super::frames::{
 };
 use super::header::{self, HeaderIonoRow, NavHeader, TimeSystemCorrection};
 use super::held;
+use super::version;
 use super::{
     gps_fit_interval_from_value, qzss_fit_interval_s, BroadcastRecord, CnavParameters,
     GlonassRecord, IonoCorrections, NavEpoch, NavMessage, NavVersion, SbasRecord,
@@ -41,10 +42,11 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavWriteError {
     /// An entry or a header the file's version cannot hold: a CNAV-family record or a
-    /// RINEX 4 frame in RINEX 2 or 3, a record of another system than a RINEX 2 file's
-    /// type, a Galileo record whose message is unclassified in RINEX 4, whose frame
-    /// marker has to name the message, or a field that states a value the record has no
-    /// place for or would state differently.
+    /// RINEX 4 frame in RINEX 2 or 3, a frame of a message new in RINEX 4.02 (`L1NV`,
+    /// `L1OC`, `L3OC`, `LXOC`) in 4.00 or 4.01, a record of another system than a RINEX 2
+    /// file's type, a Galileo record whose message is unclassified in RINEX 4, whose
+    /// frame marker has to name the message, or a field that states a value the record
+    /// has no place for or would state differently.
     NotRepresentable {
         /// 1-based line of the entry in the file it was read from; 0 for an entry
         /// built in code and for the header.
@@ -109,7 +111,10 @@ pub fn encode_nav(records: &[BroadcastRecord]) -> Result<String, NavWriteError> 
 /// Serialize a [`NavFile`]. The header and each entry are restated from their text
 /// when it still reads, in the file's version, as the value held (for an entry, with no
 /// departure from the format it did not already have); otherwise they are formatted
-/// from their fields. Undecoded blocks and stray lines are restated from
+/// from their fields. What another version states in another way is converted where the
+/// record says how: the message frame time of a GLONASS or SBAS record between seconds of
+/// the day and of the week, and the region of a QZSS ionosphere frame between its code
+/// and its subtype. Undecoded blocks and stray lines are restated from
 /// their text.
 ///
 /// # Errors
@@ -128,8 +133,9 @@ pub fn encode_nav_file(file: &NavFile) -> Result<String, NavWriteError> {
         lines.extend(checked_header(&file.header)?);
     }
 
+    let read_version = read_version(&file.header);
     for entry in &file.entries {
-        lines.extend(entry_lines(entry, &file.header)?);
+        lines.extend(entry_lines(entry, &file.header, read_version)?);
     }
 
     let terminator = if file.crlf { "\r\n" } else { "\n" };
@@ -144,34 +150,67 @@ pub fn encode_nav_file(file: &NavFile) -> Result<String, NavWriteError> {
     Ok(out)
 }
 
+/// The version of the file `header` was read from; `None` for a header built in code.
+pub(super) fn read_version(header: &NavHeader) -> Option<NavVersion> {
+    let lines: Vec<&str> = header.text.iter().map(|line| strip_cr(line)).collect();
+    header::read_header(&lines)
+        .ok()
+        .map(|read| read.header.version)
+}
+
 /// The lines of `entry` in a file with `header`: its text where that still reads as the
 /// entry, and otherwise lines formatted from its fields that read back as them.
+/// `read_version` is that of [`read_version`].
 pub(super) fn entry_lines(
     entry: &NavEntry,
     header: &NavHeader,
+    read_version: Option<NavVersion>,
 ) -> Result<Vec<String>, NavWriteError> {
     let version = header.version;
     let file_type = header.file_type;
+    let refused = |reason| not_representable(entry, reason);
+    let is_read_here = read_version == Some(version);
     if let NavItem::Undecoded(_) = entry.item {
-        check_undecoded_text(entry, version)?;
-    }
-    if entry_text_reads_as(entry, version, file_type) {
+        check_undecoded_text(entry, version, is_read_here)?;
         return Ok(entry.text.clone());
     }
-    let lines = format_entry(entry, version, file_type)?;
-    let refused = |reason| not_representable(entry, reason);
+    let stated = version::item_for(entry, version, read_version);
+    if entry_text_reads_as(entry, version, file_type, is_read_here)
+        && (is_read_here || matches!(stated, Ok(None)))
+    {
+        return Ok(entry.text.clone());
+    }
+    let changed = stated.map_err(refused)?.map(|item| NavEntry {
+        item,
+        ..entry.clone()
+    });
+    let stated = changed.as_ref().unwrap_or(entry);
+    let lines = format_entry(stated, version, file_type)?;
     if has_line_break(&lines) {
         return Err(refused("a text of the record holds a line break"));
     }
     let read: Vec<&str> = lines.iter().map(String::as_str).collect();
     let decoded = decode_block(&read, version, file_type);
-    held::item_reads_back(&entry.item, &decoded.item).map_err(refused)?;
-    Ok(lines)
+    held::item_reads_back(&stated.item, &decoded.item).map_err(refused)?;
+    let marker = read.first().copied().unwrap_or("");
+    match decoded
+        .departures
+        .iter()
+        .find_map(|departure| version::refusal(departure, marker))
+    {
+        Some(reason) => Err(refused(reason)),
+        None => Ok(lines),
+    }
 }
 
 /// A block kept as text only is written as that text, so the version has to read it as
-/// one block. Lines before the first record are in no block.
-fn check_undecoded_text(entry: &NavEntry, version: NavVersion) -> Result<(), NavWriteError> {
+/// one block, and has to have its message unless the block was read from a file of it.
+/// Lines before the first record are in no block.
+fn check_undecoded_text(
+    entry: &NavEntry,
+    version: NavVersion,
+    is_read_here: bool,
+) -> Result<(), NavWriteError> {
     let Some(first) = entry.text.first() else {
         return Err(not_representable(
             entry,
@@ -184,13 +223,20 @@ fn check_undecoded_text(entry: &NavEntry, version: NavVersion) -> Result<(), Nav
     if version.major < 4 && is_v4_frame_marker(first) {
         return require_v4(entry, version);
     }
-    if is_one_block(&entry.text, version) {
-        Ok(())
-    } else {
-        Err(not_representable(
+    if !is_one_block(&entry.text, version) {
+        return Err(not_representable(
             entry,
             "text is not one record of the version of the file",
-        ))
+        ));
+    }
+    let marker = strip_cr(first);
+    let refusal = version::departures(marker, &entry.item, &entry.satellite_token(), version)
+        .iter()
+        .filter(|departure| !(is_read_here && entry.departures.contains(departure)))
+        .find_map(|departure| version::refusal(departure, marker));
+    match refusal {
+        Some(reason) => Err(not_representable(entry, reason)),
+        None => Ok(()),
     }
 }
 
@@ -229,7 +275,12 @@ fn header_text_reads_as(header: &NavHeader) -> bool {
     }
 }
 
-fn entry_text_reads_as(entry: &NavEntry, version: NavVersion, file_type: char) -> bool {
+fn entry_text_reads_as(
+    entry: &NavEntry,
+    version: NavVersion,
+    file_type: char,
+    is_read_here: bool,
+) -> bool {
     if entry.text.is_empty() {
         return false;
     }
@@ -246,10 +297,10 @@ fn entry_text_reads_as(entry: &NavEntry, version: NavVersion, file_type: char) -
     // already have.
     let decoded = decode_block(&lines, version, file_type);
     decoded.item == entry.item
-        && decoded
-            .departures
-            .iter()
-            .all(|departure| entry.departures.contains(departure))
+        && decoded.departures.iter().all(|departure| {
+            entry.departures.contains(departure)
+                && (is_read_here || !version::is_of_another_version(departure))
+        })
 }
 
 /// Format the header from its fields.
