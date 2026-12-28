@@ -106,7 +106,7 @@ macro_rules! optional_exact {
 }
 
 fn rounds_to(held: f64, read: f64, relative: f64) -> bool {
-    (held - read).abs() <= held.abs() * relative
+    held.is_finite() && (held - read).abs() <= held.abs() * relative
 }
 
 /// The seconds from `b` to `a`, whose weeks may carry.
@@ -174,13 +174,13 @@ pub(super) fn item_reads_back(held: &NavItem, read: &NavItem) -> Refusal {
     }
     match (matched, error) {
         (Some(_), _) => Ok(()),
-        (None, Some(error)) => Err(unreadable(error)),
+        (None, Some(error)) => Err(unreadable(held, error)),
         (None, None) => Err("message_token names no message with these values"),
     }
 }
 
 /// The reason for a record that does not read back at all, by the reader's error.
-fn unreadable(error: &NavParseError) -> &'static str {
+fn unreadable(held: &NavItem, error: &NavParseError) -> &'static str {
     let NavParseError::BadField { field, .. } = error else {
         return "the record does not read back from the version of the file";
     };
@@ -192,6 +192,9 @@ fn unreadable(error: &NavParseError) -> &'static str {
         "toc epoch" | "toc" => "toc has no calendar epoch the record can state",
         "toe" => "toe has no week and seconds the record can state",
         "week" => "week is not one the record can state",
+        "epoch" if matches!(held, NavItem::Glonass(_)) => {
+            "epoch_utc_j2000_s is not an epoch the record can state"
+        }
         "epoch" => "the epoch is not one the record can state",
         "issue of data" => "issue_of_data is absent, and the record needs one",
         "data sources" => "stated.orbit5_field2 is not a data-source word",
@@ -264,10 +267,11 @@ fn broadcast_record(held: &BroadcastRecord, read: Option<&BroadcastRecord>) -> R
     number!("clock.af2", clock.af2, read.map(|r| r.clock.af2));
     number!("sv_health", sv_health, read.map(|r| r.sv_health));
 
-    exact!("week", week, read.map(|r| r.week));
+    // The week of a record without one of its own is that of `toc`.
     if read.is_some_and(|read| !same_instant(toc, read.toc)) {
         return changed!("toc");
     }
+    exact!("week", week, read.map(|r| r.week));
     exact!(
         "clock.toc_sow",
         clock.toc_sow,
@@ -346,7 +350,11 @@ fn stated_fields(
         transmission_time_sow,
         read.map(|r| r.transmission_time_sow)
     );
-    if !fit_field_is_spelling {
+    if fit_field_is_spelling {
+        if orbit7_field2.is_some_and(|value| !value.is_finite()) {
+            return changed!("stated.orbit7_field2");
+        }
+    } else {
         optional_number!(
             "stated.orbit7_field2",
             orbit7_field2,
@@ -792,6 +800,9 @@ pub(super) fn header_reads_back(held: &NavHeader, read: &NavHeader) -> Refusal {
                 header_ionosphere_row(held, read)?;
             }
         }
+        for correction in time_system_corrections {
+            finite_time_system_correction(correction)?;
+        }
         if time_system_corrections.len() != read.time_system_corrections.len() {
             return Err(
                 "a0_s, a1_s_s, reference_time_s or reference_week of header \
@@ -904,6 +915,25 @@ fn header_ionosphere_row(held: &HeaderIonoRow, read: &HeaderIonoRow) -> Refusal 
         stated_text(satellite.as_deref()),
         Some(read.satellite.as_deref())
     );
+    Ok(())
+}
+
+/// A correction with a number that is not finite does not read back at all, so its field
+/// is named here.
+fn finite_time_system_correction(held: &TimeSystemCorrection) -> Refusal {
+    let finite = |value: Option<f64>| value.is_none_or(f64::is_finite);
+    if !finite(Some(held.a0_s)) {
+        return changed!("a0_s of header time_system_corrections");
+    }
+    if !finite(held.a1_s_s) {
+        return changed!("a1_s_s of header time_system_corrections");
+    }
+    if !finite(held.reference_time_s) {
+        return changed!("reference_time_s of header time_system_corrections");
+    }
+    if !finite(held.reference_week) {
+        return changed!("reference_week of header time_system_corrections");
+    }
     Ok(())
 }
 

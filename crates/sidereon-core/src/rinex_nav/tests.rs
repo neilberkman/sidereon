@@ -9931,6 +9931,361 @@ fn header_fields_that_change_are_refused() {
     assert!(refused.to_string().contains("source"), "{refused}");
 }
 
+/// Any number a caller sets, one that is not finite or an extreme one, is refused with the
+/// name of its field or written so that it reads back, and never ends in a panic.
+#[test]
+fn every_number_is_refused_by_name_or_read_back() {
+    const NOT_FINITE: [f64; 3] = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    const EXTREME: [f64; 9] = [
+        f64::MAX,
+        f64::MIN,
+        f64::MIN_POSITIVE,
+        -5.0e-324,
+        1.0e100,
+        9.999_999_999_999_999e99,
+        -1.0e19,
+        9.3e18,
+        -0.5,
+    ];
+    let mut faults = Vec::new();
+    let mut check = |name: &str, field: &str, value: f64, written: Result<(), NavWriteError>| {
+        // Two fields that state the same are told apart by neither.
+        let named = |reason: &str| field.split('|').any(|field| reason.contains(field));
+        match written {
+            Err(NavWriteError::NotRepresentable { reason, .. }) => {
+                if !named(reason) {
+                    faults.push(format!("{name} {field} = {value:e}: {reason}"));
+                }
+            }
+            Ok(()) if value.is_finite() => {}
+            Ok(()) => faults.push(format!("{name} {field} = {value:e} is written")),
+        }
+    };
+    let entry = |item: NavItem, version| {
+        let file = NavFile::new(NavHeader::new(version));
+        let entry = NavEntry::new(item);
+        let checked = file.check_entry(&entry);
+        let written = write_and_read(&entry, &file.header).map(|_| ());
+        assert_eq!(checked, written);
+        written
+    };
+    let values = || NOT_FINITE.into_iter().chain(EXTREME);
+
+    macro_rules! fields {
+        ($kind:ty: $($field:literal => $($path:tt).+),* $(,)?) => {{
+            let fields: Vec<(&str, fn(&mut $kind, f64))> =
+                vec![$(($field, |t, v| t.$($path).+ = v)),*];
+            fields
+        }};
+        ($kind:ty, some: $($field:literal => $($path:tt).+),* $(,)?) => {{
+            let fields: Vec<(&str, fn(&mut $kind, f64))> =
+                vec![$(($field, |t, v| t.$($path).+ = Some(v))),*];
+            fields
+        }};
+    }
+
+    // Keplerian records of every message.
+    let mut records = vec![parse_nav(&nav_text(&g01_lines())).expect("G01")[0]];
+    for path in all_nav_fixture_paths() {
+        let text = std::fs::read_to_string(path).unwrap();
+        for record in parse_nav(&text).unwrap_or_default() {
+            if !records.iter().any(|held| held.message == record.message) {
+                records.push(record);
+            }
+        }
+    }
+    assert!(records.len() >= 8, "{}", records.len());
+    let mut broadcast = fields![BroadcastRecord:
+        "sqrt_a" => elements.sqrt_a, "elements.e" => elements.e, "m0" => elements.m0,
+        "delta_n" => elements.delta_n, "omega0" => elements.omega0, "i0" => elements.i0,
+        "omega" => elements.omega, "omega_dot" => elements.omega_dot, "idot" => elements.idot,
+        "cuc" => elements.cuc, "cus" => elements.cus, "crc" => elements.crc,
+        "crs" => elements.crs, "cic" => elements.cic, "cis" => elements.cis,
+        "toe" => elements.toe_sow, "af0" => clock.af0, "af1" => clock.af1, "af2" => clock.af2,
+        "toc" => clock.toc_sow, "toc" => toc.tow_s, "toe" => toe.tow_s, "sv_health" => sv_health,
+    ];
+    broadcast.extend(fields![BroadcastRecord, some:
+        "sv_accuracy_m" => sv_accuracy_m, "fit_interval_s" => fit_interval_s,
+        "gps_tgd_s" => group_delays.gps_tgd_s,
+        "galileo_bgd_e5a_e1_s" => group_delays.galileo_bgd_e5a_e1_s,
+        "galileo_bgd_e5b_e1_s" => group_delays.galileo_bgd_e5b_e1_s,
+        "beidou_tgd1_s" => group_delays.beidou_tgd1_s,
+        "beidou_tgd2_s" => group_delays.beidou_tgd2_s,
+        "cnav_isc_l1ca_s" => group_delays.cnav_isc_l1ca_s,
+        "cnav_isc_l2c_s" => group_delays.cnav_isc_l2c_s,
+        "cnav_isc_l5i5_s" => group_delays.cnav_isc_l5i5_s,
+        "cnav_isc_l5q5_s" => group_delays.cnav_isc_l5q5_s,
+        "cnav_isc_l1cd_s" => group_delays.cnav_isc_l1cd_s,
+        "cnav_isc_l1cp_s" => group_delays.cnav_isc_l1cp_s,
+        "orbit5_field2" => stated.orbit5_field2, "orbit5_field4" => stated.orbit5_field4,
+        "orbit6_field4" => stated.orbit6_field4,
+        "transmission_time_sow" => stated.transmission_time_sow,
+        "orbit7_field2" => stated.orbit7_field2, "orbit7_field3" => stated.orbit7_field3,
+        "orbit7_field4" => stated.orbit7_field4,
+    ]);
+    for record in &records {
+        let versions: &[NavVersion] = if record.message.is_cnav_family() {
+            &[NavVersion::new(4, 0)]
+        } else {
+            &[NavVersion::new(3, 4), NavVersion::new(4, 0)]
+        };
+        let name = format!("{:?}", record.message);
+        for &version in versions {
+            for &(field, set) in &broadcast {
+                for value in values() {
+                    let mut record = *record;
+                    set(&mut record, value);
+                    check(
+                        &name,
+                        field,
+                        value,
+                        entry(NavItem::Ephemeris(record), version),
+                    );
+                }
+            }
+            type SetCnav = fn(&mut CnavParameters, f64);
+            let cnav: [(&str, SetCnav); 4] = [
+                ("cnav.adot_m_s", |c, v| c.adot_m_s = v),
+                ("cnav.delta_n0_dot_rad_s2", |c, v| c.delta_n0_dot_rad_s2 = v),
+                ("cnav.transmission_time_sow", |c, v| {
+                    c.transmission_time_sow = v
+                }),
+                ("cnav.top", |c, v| c.top.tow_s = v),
+            ];
+            if let Some(held) = record.cnav {
+                for (field, set) in cnav {
+                    for value in values() {
+                        let mut held = held;
+                        set(&mut held, value);
+                        let record = BroadcastRecord {
+                            cnav: Some(held),
+                            ..*record
+                        };
+                        check(
+                            &name,
+                            field,
+                            value,
+                            entry(NavItem::Ephemeris(record), version),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // GLONASS and SBAS records.
+    let mut glonass = fields![GlonassRecord:
+        "epoch_utc_j2000_s" => epoch_utc_j2000_s, "toe_utc_j2000_s" => toe_utc_j2000_s,
+        "clk_bias" => clk_bias, "gamma_n" => gamma_n, "sv_health" => sv_health,
+    ];
+    glonass.extend(fields![GlonassRecord, some:
+        "message_frame_time_s" => message_frame_time_s, "age_days" => age_days,
+        "status_flags" => status_flags, "l1_l2_group_delay_field_s" => l1_l2_group_delay_field_s,
+        "urai" => urai, "health_flags" => health_flags,
+    ]);
+    glonass.push(("pos_m", |r, v| r.pos_m[0] = v));
+    glonass.push(("vel_m_s", |r, v| r.vel_m_s[1] = v));
+    glonass.push(("acc_m_s2", |r, v| r.acc_m_s2[2] = v));
+    let mut sbas = fields![SbasRecord:
+        "af0_s" => af0_s, "af1_s_s" => af1_s_s, "health" => health, "epoch" => epoch.second,
+    ];
+    sbas.extend(fields![SbasRecord, some:
+        "message_frame_time_s" => message_frame_time_s, "ura_m" => ura_m, "iodn" => iodn,
+    ]);
+    sbas.push(("pos_m", |r, v| r.pos_m[2] = v));
+    sbas.push(("vel_m_s", |r, v| r.vel_m_s[0] = v));
+    sbas.push(("acc_m_s2", |r, v| r.acc_m_s2[1] = v));
+    for version in [
+        NavVersion::new(3, 4),
+        NavVersion::new(3, 5),
+        NavVersion::new(4, 0),
+    ] {
+        for value in values() {
+            for &(field, set) in &glonass {
+                let mut record = one_glonass_record();
+                set(&mut record, value);
+                check(
+                    "GLONASS",
+                    field,
+                    value,
+                    entry(NavItem::Glonass(record), version),
+                );
+            }
+            for &(field, set) in &sbas {
+                let mut record = one_sbas_record();
+                set(&mut record, value);
+                check("SBAS", field, value, entry(NavItem::Sbas(record), version));
+            }
+        }
+    }
+
+    // The frames of RINEX 4.
+    let v4 = NavVersion::new(4, 0);
+    let gps = GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap();
+    let epoch = NavEpoch {
+        year: 2026,
+        month: 1,
+        day: 4,
+        hour: 0,
+        minute: 0,
+        second: 0.0,
+    };
+    let offset = SystemTimeOffset {
+        satellite_id: gps,
+        message_token: "LNAV".to_string(),
+        reference_epoch: epoch,
+        offset_code: "GPUT".to_string(),
+        sbas_id: None,
+        utc_id: Some("UTC(USNO)".to_string()),
+        transmission_time_sow: 0.0,
+        a0_s: 1.0e-9,
+        a1_s_s: None,
+        a2_s_s2: None,
+    };
+    let mut offsets = fields![SystemTimeOffset:
+        "reference_epoch" => reference_epoch.second,
+        "transmission_time_sow" => transmission_time_sow, "a0_s" => a0_s,
+    ];
+    offsets.extend(fields![SystemTimeOffset, some: "a1_s_s" => a1_s_s, "a2_s_s2" => a2_s_s2]);
+    let orientation = EarthOrientation {
+        satellite_id: gps,
+        message_token: "CNVX".to_string(),
+        reference_epoch: epoch,
+        xp: [Some(0.1), None, None],
+        yp: [Some(0.2), None, None],
+        transmission_time_sow: 0.0,
+        dut1: [Some(0.3), None, None],
+    };
+    type SetOrientation = fn(&mut EarthOrientation, f64);
+    let orientations: [(&str, SetOrientation); 8] = [
+        ("reference_epoch", |f, v| f.reference_epoch.second = v),
+        ("transmission_time_sow", |f, v| f.transmission_time_sow = v),
+        ("xp", |f, v| f.xp[0] = Some(v)),
+        ("xp", |f, v| f.xp[2] = Some(v)),
+        ("yp", |f, v| f.yp[0] = Some(v)),
+        ("yp", |f, v| f.yp[1] = Some(v)),
+        ("dut1", |f, v| f.dut1[0] = Some(v)),
+        ("dut1", |f, v| f.dut1[2] = Some(v)),
+    ];
+    let coefficients = KlobucharAlphaBeta {
+        alpha: [1.0 / 128.0; 4],
+        beta: [2.0; 4],
+    };
+    let ionosphere = IonosphereFrame {
+        satellite_id: gps,
+        message_token: "LNAV".to_string(),
+        transmission_epoch: epoch,
+        model: IonosphereModel::Klobuchar {
+            coefficients,
+            region_code: None,
+        },
+        values: coefficients
+            .alpha
+            .into_iter()
+            .chain(coefficients.beta)
+            .map(Some)
+            .collect(),
+    };
+    type SetIonosphere = fn(&mut IonosphereFrame, f64);
+    let ionospheres: [(&str, SetIonosphere); 4] = [
+        ("transmission_epoch", |f, v| f.transmission_epoch.second = v),
+        // Written from `values`, which `model` has to agree with.
+        ("values|model", |f, v| f.values[0] = Some(v)),
+        ("values|model", |f, v| f.values[7] = Some(v)),
+        ("model", |f, v| {
+            if let IonosphereModel::Klobuchar { coefficients, .. } = &mut f.model {
+                coefficients.beta[1] = v;
+            }
+        }),
+    ];
+    for value in values() {
+        for &(field, set) in &offsets {
+            let mut frame = offset.clone();
+            set(&mut frame, value);
+            check(
+                "STO",
+                field,
+                value,
+                entry(NavItem::SystemTimeOffset(frame), v4),
+            );
+        }
+        for (field, set) in orientations {
+            let mut frame = orientation.clone();
+            set(&mut frame, value);
+            check(
+                "EOP",
+                field,
+                value,
+                entry(NavItem::EarthOrientation(frame), v4),
+            );
+        }
+        for (field, set) in ionospheres {
+            let mut frame = ionosphere.clone();
+            set(&mut frame, value);
+            check("ION", field, value, entry(NavItem::Ionosphere(frame), v4));
+        }
+    }
+
+    // The header.
+    const ZEROS: KlobucharAlphaBeta = KlobucharAlphaBeta {
+        alpha: [0.0; 4],
+        beta: [0.0; 4],
+    };
+    type SetHeader = fn(&mut NavHeader, f64);
+    let headers: [(&str, SetHeader); 9] = [
+        ("a0_s", |h, v| h.time_system_corrections[0].a0_s = v),
+        ("a1_s_s", |h, v| {
+            h.time_system_corrections[0].a1_s_s = Some(v)
+        }),
+        ("reference_time_s", |h, v| {
+            h.time_system_corrections[0].reference_time_s = Some(v)
+        }),
+        ("reference_week", |h, v| {
+            h.time_system_corrections[0].reference_week = Some(v)
+        }),
+        ("iono.gps", |h, v| {
+            h.iono.gps.get_or_insert(ZEROS).alpha[0] = v
+        }),
+        ("iono.beidou", |h, v| {
+            h.iono.beidou.get_or_insert(ZEROS).beta[3] = v
+        }),
+        ("iono.qzss", |h, v| {
+            h.iono.qzss.get_or_insert(ZEROS).beta[0] = v
+        }),
+        ("iono.navic", |h, v| {
+            h.iono.navic.get_or_insert(ZEROS).alpha[3] = v
+        }),
+        ("iono_rows", |h, v| {
+            h.iono_rows = vec![HeaderIonoRow {
+                label: "GAL".to_string(),
+                values: [Some(v), None, None, None],
+                time_mark: None,
+                satellite: None,
+            }]
+        }),
+    ];
+    for version in [NavVersion::new(2, 11), NavVersion::new(3, 4)] {
+        for (field, set) in headers {
+            for value in values() {
+                let mut header = NavHeader::new(version);
+                header.time_system_corrections.push(TimeSystemCorrection {
+                    code: "GPUT".to_string(),
+                    a0_s: 0.0,
+                    a1_s_s: Some(0.0),
+                    reference_time_s: Some(0.0),
+                    reference_week: Some(2_111.0),
+                    source: None,
+                    utc_id: None,
+                });
+                set(&mut header, value);
+                let written = encode_nav_file(&NavFile::new(header)).map(|_| ());
+                check("header", field, value, written);
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 /// Files with random damage are still written back byte for byte, and an entry read from
 /// one, formatted from its fields, reads back as itself or is refused.
 #[test]
