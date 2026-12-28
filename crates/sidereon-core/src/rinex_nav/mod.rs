@@ -41,6 +41,9 @@ pub use write::{encode_nav, encode_nav_file, NavWriteError};
 
 mod held;
 
+/// What the versions of the format state differently.
+mod version;
+
 mod header;
 pub use header::{HeaderIonoRow, NavHeader, TimeSystemCorrection};
 
@@ -774,7 +777,8 @@ pub struct CnavParameters {
     pub ura_ned2_index: u8,
     /// Transmission time of message t_tm, seconds of week.
     pub transmission_time_sow: f64,
-    /// Optional decimal-coded flag bits.
+    /// Optional decimal-coded flag bits. The record has a place for them from RINEX 4.02
+    /// on.
     pub flags: Option<u32>,
 }
 
@@ -902,7 +906,10 @@ pub struct GlonassRecord {
     /// it folds to `freq_channel`.
     pub stated_freq_channel: i32,
     /// Message frame time (line 0 field 3) as stated: seconds of the UTC week in
-    /// RINEX 3 and 4, seconds of the UTC day in RINEX 2. `None` when blank.
+    /// RINEX 3 and 4, seconds of the UTC day in RINEX 2. `None` when blank. A record
+    /// written in a version with the other unit is converted by the day of its reference
+    /// epoch; a value that is no time within half a day of the epoch is refused. A
+    /// record built in code may state either unit.
     pub message_frame_time_s: Option<f64>,
     /// Age of operational information `E_n` (days), BROADCAST ORBIT-3 field 4.
     pub age_days: Option<f64>,
@@ -1546,6 +1553,15 @@ impl core::fmt::Display for NavParseError {
             NavParseError::UnsupportedHeader(s) => write!(f, "unsupported RINEX NAV header: {s}"),
             NavParseError::MissingHeaderEnd => write!(f, "no END OF HEADER line"),
             NavParseError::TruncatedRecord(s) => write!(f, "truncated navigation record for {s}"),
+            NavParseError::BadField { satellite, field }
+                if version::is_of_another_version(self) =>
+            {
+                write!(
+                    f,
+                    "record for {satellite} states a {field}, which the version of the file \
+                     does not have"
+                )
+            }
             NavParseError::BadField { satellite, field } => {
                 write!(f, "bad/missing {field} field in record for {satellite}")
             }
@@ -1581,7 +1597,8 @@ pub struct SkippedNavBlock {
 
 /// A departure from the format that a lenient reader read through: the record or
 /// header value it concerns is kept, and the strict reader refuses it with
-/// [`Self::error`].
+/// [`Self::error`]. The strict reader too reads through a message, a subtype, a flag, a
+/// region code or a message frame time that another version of the format states so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavDiagnostic {
     /// 1-based line number of the record (or header line) concerned.
@@ -3078,3 +3095,7 @@ fn map_record_field_error(error: FieldError, satellite: &str) -> NavParseError {
 #[cfg(all(test, sidereon_repo_tests))]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests;
+
+#[cfg(all(test, sidereon_repo_tests))]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod version_tests;

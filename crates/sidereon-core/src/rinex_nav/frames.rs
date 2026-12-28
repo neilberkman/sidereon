@@ -103,7 +103,8 @@ pub enum IonosphereModel {
         /// The alpha and beta coefficients.
         coefficients: KlobucharAlphaBeta,
         /// The region code: the ninth value, as stated, or 0 for `WIDE` and 1 for `JAPN`.
-        /// `None` is the wide area too.
+        /// `None` is the wide area too. The writer states it as the version of the file
+        /// does.
         region_code: Option<f64>,
     },
     /// Galileo NeQuick-G coefficients (`IFNV`) and disturbance flags.
@@ -191,8 +192,13 @@ impl IonosphereFrame {
             .filter(|_| self.is_navic_l1())
     }
 
-    fn is_navic_l1(&self) -> bool {
+    pub(super) fn is_navic_l1(&self) -> bool {
         self.satellite_id.system == GnssSystem::Navic && self.message_token == NAVIC_L1
+    }
+
+    /// Whether the marker of this frame states the area of its set from RINEX 4.02 on.
+    pub(super) fn has_a_region_subtype(&self) -> bool {
+        self.satellite_id.system == GnssSystem::Qzss && self.message_token == "CNVX"
     }
 
     /// The subtype the writer puts after the message token.
@@ -203,7 +209,7 @@ impl IonosphereFrame {
             IonosphereModel::Klobuchar {
                 region_code: Some(code),
                 ..
-            } if self.values.len() < 9 => match code {
+            } if self.values.len() < 9 && self.has_a_region_subtype() => match code {
                 QZSS_WIDE_AREA => "WIDE",
                 QZSS_JAPAN_AREA => "JAPN",
                 _ => "",

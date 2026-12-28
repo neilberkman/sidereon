@@ -1,0 +1,591 @@
+//! What a file of one version states in the way of another: converted, refused by name,
+//! or kept as it was read.
+
+use super::*;
+
+const V2_10: NavVersion = NavVersion::new(2, 10);
+const V2_11: NavVersion = NavVersion::new(2, 11);
+const V3_04: NavVersion = NavVersion::new(3, 4);
+const V4_00: NavVersion = NavVersion::new(4, 0);
+const V4_01: NavVersion = NavVersion::new(4, 1);
+const V4_02: NavVersion = NavVersion::new(4, 2);
+
+const DAY_S: f64 = 86_400.0;
+
+fn header(version: NavVersion, file_type: char) -> NavHeader {
+    let mut header = NavHeader::new(version);
+    if version.major == 2 {
+        header.file_type = file_type;
+        header.satellite_system = None;
+    }
+    header
+}
+
+/// The one entry of a file with `header` and `entry`, written and read.
+fn written(entry: &NavEntry, header: &NavHeader) -> Result<NavEntry, NavWriteError> {
+    let mut file = NavFile::new(header.clone());
+    file.entries.push(entry.clone());
+    let checked = file.check_entry(entry);
+    let text = encode_nav_file(&file);
+    assert_eq!(checked, text.clone().map(|_| ()));
+    let read = parse_nav_file(&text?).expect("read the written file");
+    assert_eq!(read.entries.len(), 1);
+    Ok(read.entries[0].clone())
+}
+
+#[track_caller]
+fn assert_refused(result: Result<NavEntry, NavWriteError>, names: &str) {
+    match result {
+        Err(NavWriteError::NotRepresentable { reason, .. }) => {
+            assert!(reason.contains(names), "{names}: {reason}");
+        }
+        other => panic!("{names}: {other:?}"),
+    }
+}
+
+/// A GLONASS record on `day` of June 2020 at `hour`; 2020-06-21 is a Sunday.
+fn glonass(day: u8, hour: u8, frame_time: Option<f64>) -> GlonassRecord {
+    let utc =
+        crate::astro::time::civil::j2000_seconds(2020, 6, i32::from(day), i32::from(hour), 0, 0.0);
+    GlonassRecord {
+        satellite_id: GnssSatelliteId::new(GnssSystem::Glonass, 1).unwrap(),
+        toe_utc_j2000_s: utc,
+        epoch_utc_j2000_s: utc,
+        pos_m: [1.0e7, 2.0e7, -3.0e6],
+        vel_m_s: [1.0e3, 2.0e3, -3.0e3],
+        acc_m_s2: [0.0; 3],
+        clk_bias: 1.0e-5,
+        gamma_n: 0.0,
+        sv_health: 0.0,
+        freq_channel: 1,
+        stated_freq_channel: 1,
+        message_frame_time_s: frame_time,
+        age_days: Some(0.0),
+        status_flags: None,
+        l1_l2_group_delay_field_s: None,
+        urai: None,
+        health_flags: None,
+    }
+}
+
+fn frame_time(entry: &NavEntry) -> Option<f64> {
+    match &entry.item {
+        NavItem::Glonass(record) => record.message_frame_time_s,
+        NavItem::Sbas(record) => record.message_frame_time_s,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The frame time counts from the start of the UTC day in RINEX 2 and from the start of
+/// the week in 3 and 4. Both numbers of one instant are written as the number of the
+/// version.
+#[test]
+fn a_glonass_frame_time_is_written_in_the_unit_of_the_version() {
+    // Day of June 2020 and hour of the epoch, the second of the week, the second of the day.
+    let cases = [
+        (24, 12, 3.0 * DAY_S + 41_400.0, 41_400.0),
+        // Before midnight, for an epoch after it.
+        (24, 0, 2.0 * DAY_S + 86_370.0, 86_370.0),
+        // After midnight, for an epoch before it.
+        (23, 23, 3.0 * DAY_S + 30.0, 30.0),
+        // The week turns between the two.
+        (21, 0, 6.0 * DAY_S + 86_370.0, 86_370.0),
+        (27, 23, 30.0, 30.0),
+        // On a Sunday both numbers are one.
+        (21, 12, 41_400.0, 41_400.0),
+        (24, 12, 3.0 * DAY_S + 41_400.5, 41_400.5),
+    ];
+    for (day, hour, of_week, of_day) in cases {
+        for stated in [of_week, of_day] {
+            let entry = NavEntry::new(NavItem::Glonass(glonass(day, hour, Some(stated))));
+            for version in [V2_10, V2_11] {
+                let read = written(&entry, &header(version, 'G')).expect("RINEX 2");
+                assert_eq!(
+                    frame_time(&read),
+                    Some(of_day),
+                    "{version} {day} {hour} {stated}"
+                );
+            }
+            for version in [V3_04, NavVersion::new(3, 5), V4_00, V4_02] {
+                let read = written(&entry, &header(version, 'N')).expect("RINEX 3 and 4");
+                assert_eq!(
+                    frame_time(&read),
+                    Some(of_week),
+                    "{version} {day} {hour} {stated}"
+                );
+            }
+        }
+    }
+    let entry = NavEntry::new(NavItem::Glonass(glonass(24, 12, None)));
+    for version in [V2_11, V3_04, V4_02] {
+        let read = written(&entry, &header(version, 'G')).expect("a blank time");
+        assert_eq!(frame_time(&read), None);
+    }
+}
+
+/// A number that is no time near the epoch, or could be of two days, is refused with the
+/// field.
+#[test]
+fn a_glonass_frame_time_that_names_no_one_instant_is_refused() {
+    let refused = |hour, time, version| {
+        let entry = NavEntry::new(NavItem::Glonass(glonass(24, hour, Some(time))));
+        assert_refused(
+            written(&entry, &header(version, 'G')),
+            "message_frame_time_s",
+        );
+    };
+    // A second of the week a day from the epoch, exactly half a day from it, and the
+    // value of a time that is not known.
+    refused(12, 5.0 * DAY_S, V2_11);
+    refused(12, 3.0 * DAY_S, V2_11);
+    refused(12, 0.9999e9, V2_11);
+    refused(12, f64::NAN, V2_11);
+    // Midnight is half a day from noon, on both sides.
+    refused(12, 0.0, V3_04);
+    refused(12, f64::NAN, V3_04);
+    // RINEX 3 and 4 have the value of a time that is not known.
+    let entry = NavEntry::new(NavItem::Glonass(glonass(24, 12, Some(0.9999e9))));
+    for version in [V3_04, V4_02] {
+        let read = written(&entry, &header(version, 'N')).expect("not known");
+        assert_eq!(frame_time(&read), Some(0.9999e9));
+    }
+}
+
+/// The records of the fixtures come back from RINEX 2 as they were.
+#[test]
+fn glonass_records_of_the_fixtures_return_from_rinex_2() {
+    let mut returned = 0;
+    for path in super::tests::all_nav_fixture_paths() {
+        let source = parse_nav_file(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for record in source.glonass_records() {
+            let record = GlonassRecord {
+                status_flags: None,
+                l1_l2_group_delay_field_s: None,
+                urai: None,
+                health_flags: None,
+                ..record
+            };
+            let entry = NavEntry::new(NavItem::Glonass(record));
+            let second = written(&entry, &header(V2_11, 'G')).expect("RINEX 2");
+            let time = frame_time(&second).expect("a stated time");
+            assert!((0.0..DAY_S).contains(&time), "{time}");
+            assert_eq!(second.departures, Vec::new());
+            let back = written(&second, &header(V3_04, 'N')).expect("RINEX 3");
+            assert_eq!(back.item, entry.item, "{path}");
+            returned += 1;
+        }
+    }
+    assert!(returned > 500, "{returned}");
+}
+
+/// Lines that state a frame time in the way of the other versions come back byte for
+/// byte, and the strict reader takes them.
+#[test]
+fn a_file_with_the_other_frame_time_comes_back_byte_for_byte() {
+    // A second of the week in RINEX 2: listed as a departure, and mended when the record
+    // is written from its fields.
+    let mut file = NavFile::new(header(V2_11, 'G'));
+    file.entries = vec![NavEntry::new(NavItem::Glonass(glonass(
+        24,
+        12,
+        Some(41_400.0),
+    )))];
+    let text = encode_nav_file(&file)
+        .unwrap()
+        .replace(" 4.140000000000e+04", " 3.006000000000e+05");
+    let mut read = parse_nav_file(&text).unwrap();
+    assert_eq!(frame_time(&read.entries[0]), Some(300_600.0));
+    assert_eq!(encode_nav_file(&read).unwrap(), text);
+    assert_eq!(parse_glonass(&text).expect("strict").len(), 1);
+    let departures = read.departures();
+    assert_eq!(departures.len(), 1);
+    assert_eq!(
+        departures[0].error.to_string(),
+        "record for R01 states a message frame time beyond the day, which the version of the \
+         file does not have"
+    );
+    let NavItem::Glonass(record) = &mut read.entries[0].item else {
+        panic!("GLONASS");
+    };
+    record.clk_bias = 2.0e-5;
+    let changed = parse_nav_file(&encode_nav_file(&read).unwrap()).unwrap();
+    assert_eq!(frame_time(&changed.entries[0]), Some(41_400.0));
+
+    // A second of the day in RINEX 3 stays what the file states, also in a changed
+    // record and in RINEX 4: its lines count from the start of the week.
+    let mut file = NavFile::new(header(V3_04, 'N'));
+    file.entries = vec![NavEntry::new(NavItem::Glonass(glonass(
+        24,
+        12,
+        Some(300_600.0),
+    )))];
+    let text = encode_nav_file(&file)
+        .unwrap()
+        .replace(" 3.006000000000e+05", " 4.140000000000e+04");
+    let mut read = parse_nav_file(&text).unwrap();
+    assert_eq!(encode_nav_file(&read).unwrap(), text);
+    let NavItem::Glonass(record) = &mut read.entries[0].item else {
+        panic!("GLONASS");
+    };
+    record.clk_bias = 2.0e-5;
+    let changed = parse_nav_file(&encode_nav_file(&read).unwrap()).unwrap();
+    assert_eq!(changed.entries[0].item, read.entries[0].item);
+    let moved = written(&read.entries[0], &header(V4_02, 'N')).unwrap();
+    assert_eq!(frame_time(&moved), Some(41_400.0));
+}
+
+/// The SBAS frame time counts from the start of the GPS day up to RINEX 2.10 and from
+/// the start of the week of the epoch from 2.11 on.
+#[test]
+fn an_sbas_frame_time_is_written_in_the_unit_of_the_version() {
+    let record = |day, hour, time| SbasRecord {
+        satellite_id: GnssSatelliteId::new(GnssSystem::Sbas, 20).unwrap(),
+        epoch: NavEpoch {
+            year: 2020,
+            month: 6,
+            day,
+            hour,
+            minute: 0,
+            second: 0.0,
+        },
+        af0_s: 0.0,
+        af1_s_s: 0.0,
+        message_frame_time_s: Some(time),
+        pos_m: [4.0e7, 1.0e7, 0.0],
+        vel_m_s: [0.0; 3],
+        acc_m_s2: [0.0; 3],
+        health: 0.0,
+        ura_m: Some(2.0),
+        iodn: Some(3.0),
+    };
+    let cases = [
+        (24, 12, 3.0 * DAY_S + 41_400.0, 41_400.0),
+        // The time refers to the week of the epoch, so it may lie outside it.
+        (21, 0, -30.0, 86_370.0),
+        (27, 23, 7.0 * DAY_S + 30.0, 30.0),
+    ];
+    for (day, hour, of_week, of_day) in cases {
+        for stated in [of_week, of_day] {
+            let entry = NavEntry::new(NavItem::Sbas(record(day, hour, stated)));
+            let read = written(&entry, &header(V2_10, 'H')).expect("2.10");
+            assert_eq!(frame_time(&read), Some(of_day));
+            for version in [V2_11, V3_04, V4_02] {
+                let read = written(&entry, &header(version, 'H')).expect("2.11 and later");
+                // On the edge of a week a small number is a second of the week already.
+                let kept = if stated == 30.0 { stated } else { of_week };
+                assert_eq!(frame_time(&read), Some(kept), "{version} {day} {stated}");
+            }
+        }
+    }
+
+    // A file read as 2.10 whose header is changed to 2.11.
+    let mut file = NavFile::new(header(V2_10, 'H'));
+    file.entries = vec![NavEntry::new(NavItem::Sbas(record(24, 12, 41_400.0)))];
+    let text = encode_nav_file(&file).unwrap();
+    let mut read = parse_nav_file(&text).unwrap();
+    assert_eq!(encode_nav_file(&read).unwrap(), text);
+    read.header.version = V2_11;
+    let changed = parse_nav_file(&encode_nav_file(&read).unwrap()).unwrap();
+    assert_eq!(frame_time(&changed.entries[0]), Some(300_600.0));
+    // One read as 2.11 states a second of the week, wherever that is.
+    let text = text.replace("     2.10", "     2.11");
+    let mut read = parse_nav_file(&text).unwrap();
+    assert_eq!(encode_nav_file(&read).unwrap(), text);
+    let NavItem::Sbas(record) = &mut read.entries[0].item else {
+        panic!("SBAS");
+    };
+    record.iodn = Some(4.0);
+    let changed = parse_nav_file(&encode_nav_file(&read).unwrap()).unwrap();
+    assert_eq!(frame_time(&changed.entries[0]), Some(41_400.0));
+}
+
+fn file_of(version: NavVersion, block: &str) -> String {
+    let empty = NavFile::new(NavHeader::new(version));
+    format!("{}{block}", encode_nav_file(&empty).unwrap())
+}
+
+const NAVIC_L1_EPHEMERIS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/rinex_nav_modern/navic.rnx"
+));
+
+/// The frames RINEX has from 4.02 on, each with the message its marker names.
+fn later_frames() -> Vec<(&'static str, String)> {
+    let row = |count: usize| format!("    {}\n", " 1.000000000000e-07".repeat(count));
+    let epoch = |count: usize| {
+        format!(
+            "    2026 01 04 00 00 00{}\n",
+            " 1.000000000000e-07".repeat(count)
+        )
+    };
+    let offset = |marker: &str| {
+        format!(
+            "{marker}\n    2026 01 04 00 00 00 {:<18} {:<18} {:<18}\n{}",
+            "IRUT",
+            "",
+            "UTCIRN",
+            row(3)
+        )
+    };
+    let orientation = |marker: &str| {
+        format!(
+            "{marker}\n{}{}{}{}",
+            epoch(3),
+            " ".repeat(23),
+            " 1.000000000000e-07".repeat(3) + "\n",
+            row(4)
+        )
+    };
+    let (_, ephemeris) = NAVIC_L1_EPHEMERIS.split_once("> EPH I10").unwrap();
+    vec![
+        ("L1NV", format!("> EPH I10{ephemeris}")),
+        (
+            "L1OC",
+            format!("> EPH R26 L1OC\nR26 2026 01 04 00 00 00\n{}", row(4)),
+        ),
+        (
+            "L3OC",
+            format!("> EPH R26 L3OC\nR26 2026 01 04 00 00 00\n{}", row(4)),
+        ),
+        ("L1NV", offset("> STO I10 L1NV")),
+        ("LXOC", offset("> STO R26 LXOC")),
+        ("L1NV", orientation("> EOP I10 L1NV")),
+        ("LXOC", orientation("> EOP R04 LXOC")),
+        (
+            "L1NV",
+            format!(
+                "> ION I   L1NV KLOB\n{}{}{}{}",
+                epoch(1),
+                row(4),
+                row(4),
+                row(4)
+            ),
+        ),
+        (
+            "L1NV",
+            format!("> ION I10 L1NV NEQN\n{}{}", epoch(1), row(4).repeat(6)),
+        ),
+        ("LXOC", format!("> ION R22 LXOC\n{}", epoch(3))),
+    ]
+}
+
+/// A frame of a message new in RINEX 4.02 is written in 4.02 and refused by name in 4.00
+/// and 4.01. A file of 4.00 or 4.01 that has one is read, with a departure, and comes
+/// back byte for byte.
+#[test]
+fn frames_new_in_rinex_4_02_need_it() {
+    for (message, block) in later_frames() {
+        let text = file_of(V4_02, &block);
+        let file = parse_nav_file(&text).unwrap();
+        assert_eq!(file.entries.len(), 1, "{block}");
+        assert_eq!(file.departures(), Vec::new(), "{block}");
+        assert_eq!(encode_nav_file(&file).unwrap(), text);
+        let entry = &file.entries[0];
+        for version in [V4_00, V4_01] {
+            assert_refused(written(entry, &NavHeader::new(version)), message);
+            // The text gone, a decoded frame is formatted from its fields.
+            if !matches!(entry.item, NavItem::Undecoded(_)) {
+                let built = NavEntry::new(entry.item.clone());
+                assert_refused(written(&built, &NavHeader::new(version)), message);
+                assert!(written(&built, &NavHeader::new(V4_02)).is_ok(), "{block}");
+            }
+
+            let text = file_of(version, &block);
+            let mut read = parse_nav_file(&text).unwrap();
+            assert_eq!(read.entries[0].item, entry.item);
+            let departures = read.departures();
+            assert_eq!(departures.len(), 1, "{block}");
+            assert!(departures[0]
+                .error
+                .to_string()
+                .contains("message of RINEX 4.02"));
+            assert_eq!(encode_nav_file(&read).unwrap(), text);
+            assert!(read.check_entry(&read.entries[0]).is_ok());
+            // The strict readers go on taking the file.
+            assert_eq!(
+                parse_nav(&text).map(|records| records.len()),
+                Ok(0),
+                "{block}"
+            );
+            assert_eq!(parse_glonass(&text).map(|records| records.len()), Ok(0));
+
+            // The file is one of another version once its header says so.
+            read.header.version = if version == V4_00 { V4_01 } else { V4_00 };
+            assert!(encode_nav_file(&read).is_err(), "{block}");
+            read.header.version = V4_02;
+            assert_eq!(encode_nav_file(&read).unwrap(), file_of(V4_02, &block));
+        }
+    }
+}
+
+/// An entry built from a NavIC L1 ephemeris or NeQuick-N ionosphere is refused as a read
+/// one is.
+#[test]
+fn entries_built_from_navic_l1_messages_need_rinex_4_02() {
+    let source = parse_nav_file(NAVIC_L1_EPHEMERIS).unwrap();
+    let ephemeris = source.modern_ephemerides().next().unwrap().unwrap();
+    let region = NavicNequickRegion::new([60.0, 0.1, 0.0], [60.0, 100.0], [0.0, 30.0]);
+    let epoch = NavEpoch {
+        year: 2026,
+        month: 1,
+        day: 4,
+        hour: 0,
+        minute: 0,
+        second: 0.0,
+    };
+    let entries = [
+        NavEntry::from_modern_ephemeris(&ephemeris).unwrap(),
+        NavEntry::from_navic_nequick(&NavicNequick::new(epoch, [region; 3])).unwrap(),
+    ];
+    for entry in &entries {
+        for version in [V4_00, V4_01] {
+            assert_refused(written(entry, &NavHeader::new(version)), "L1NV");
+        }
+        assert!(written(entry, &NavHeader::new(V4_02)).is_ok());
+    }
+    // The BeiDou civilian messages are in all versions of RINEX 4.
+    let beidou = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/rinex_nav_modern/beidou.rnx"
+    ));
+    for record in parse_nav_file(beidou).unwrap().modern_ephemerides() {
+        let entry = NavEntry::from_modern_ephemeris(&record.unwrap()).unwrap();
+        for version in [V4_00, V4_01, V4_02] {
+            assert!(written(&entry, &NavHeader::new(version)).is_ok());
+        }
+    }
+}
+
+fn klobuchar(system: GnssSystem, token: &str, region_code: Option<f64>) -> IonosphereFrame {
+    let four = [1.0e-8, 2.0e-8, 3.0e-8, 4.0e-8];
+    IonosphereFrame {
+        satellite_id: GnssSatelliteId::new(system, 1).unwrap(),
+        message_token: token.to_string(),
+        transmission_epoch: NavEpoch {
+            year: 2026,
+            month: 1,
+            day: 4,
+            hour: 0,
+            minute: 0,
+            second: 0.0,
+        },
+        values: four.iter().chain(&four).copied().map(Some).collect(),
+        model: IonosphereModel::Klobuchar {
+            coefficients: KlobucharAlphaBeta {
+                alpha: four,
+                beta: four,
+            },
+            region_code,
+        },
+    }
+}
+
+/// The region of a QZSS set is the ninth value up to RINEX 4.01 and the subtype of the
+/// frame marker from 4.02 on. The writer states it as the version does.
+#[test]
+fn the_region_of_a_qzss_ionosphere_is_stated_as_the_version_does() {
+    let region = |entry: &NavEntry| match &entry.item {
+        NavItem::Ionosphere(IonosphereFrame {
+            model: IonosphereModel::Klobuchar { region_code, .. },
+            values,
+            ..
+        }) => (*region_code, values.len()),
+        other => panic!("{other:?}"),
+    };
+    for (code, subtype) in [(0.0, "WIDE"), (1.0, "JAPN")] {
+        let item = NavItem::Ionosphere(klobuchar(GnssSystem::Qzss, "CNVX", Some(code)));
+        let earlier = written(&NavEntry::new(item.clone()), &NavHeader::new(V4_01)).unwrap();
+        assert_eq!(earlier.text[0], "> ION J01 CNVX");
+        assert_eq!(region(&earlier), (Some(code), 9));
+        // A frame read from one version, in the other, and back.
+        let later = written(&earlier, &NavHeader::new(V4_02)).unwrap();
+        assert_eq!(later.text[0], format!("> ION J01 CNVX {subtype}"));
+        assert_eq!(region(&later), (Some(code), 8));
+        assert_eq!(later.item, item);
+        let back = written(&later, &NavHeader::new(V4_00)).unwrap();
+        assert_eq!(back.text, earlier.text);
+
+        // Each way of the other version in a file that is not changed.
+        for (version, entry, departure) in [
+            (V4_01, &later, "message subtype of RINEX 4.02"),
+            (V4_02, &earlier, "region code of RINEX 4.01"),
+        ] {
+            let text = file_of(version, &format!("{}\n", entry.text.join("\n")));
+            let read = parse_nav_file(&text).unwrap();
+            assert_eq!(read.entries[0].item, entry.item);
+            assert_eq!(read.departures().len(), 1);
+            assert!(read.departures()[0].error.to_string().contains(departure));
+            assert_eq!(encode_nav_file(&read).unwrap(), text);
+        }
+    }
+
+    let write = |system, token, code, version| {
+        let mut frame = klobuchar(system, token, code);
+        frame.values.push(code);
+        written(
+            &NavEntry::new(NavItem::Ionosphere(frame)),
+            &NavHeader::new(version),
+        )
+    };
+    // A code of another system, which its values do not state, contradicts them.
+    let gps = NavItem::Ionosphere(klobuchar(GnssSystem::Gps, "LNAV", Some(1.0)));
+    assert_refused(
+        written(&NavEntry::new(gps), &NavHeader::new(V4_01)),
+        "region code",
+    );
+    // Neither version has a tenth value.
+    let mut frame = klobuchar(GnssSystem::Qzss, "CNVX", Some(1.0));
+    frame.values.extend([None, Some(1.0)]);
+    for version in [V4_01, V4_02] {
+        let entry = NavEntry::new(NavItem::Ionosphere(frame.clone()));
+        assert_refused(written(&entry, &NavHeader::new(version)), "values");
+    }
+    // No code is the wide area, and only the CNVX frame of QZSS has a subtype.
+    let blank = write(GnssSystem::Qzss, "CNVX", None, V4_02).unwrap();
+    assert_eq!(blank.text[0], "> ION J01 CNVX WIDE");
+    for (system, token) in [(GnssSystem::Qzss, "LNAV"), (GnssSystem::Gps, "LNAV")] {
+        let wide = write(system, token, Some(0.0), V4_02).unwrap();
+        assert!(wide.text[0].ends_with(" LNAV"), "{}", wide.text[0]);
+        assert_eq!(region(&wide), (None, 8));
+        assert_refused(write(system, token, Some(1.0), V4_02), "region_code");
+        assert!(write(system, token, Some(1.0), V4_01).is_ok());
+    }
+    assert_refused(
+        write(GnssSystem::Qzss, "CNVX", Some(2.0), V4_02),
+        "region_code",
+    );
+}
+
+/// The flag word of CNAV and CNAV-2 has a place from RINEX 4.02 on.
+#[test]
+fn cnav_flags_need_rinex_4_02() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/nav/BRD400DLR_S_20261800000_01H_MN_trim.rnx"
+    );
+    let source = parse_nav_file(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut messages = 0;
+    for mut record in source.keplerian_records() {
+        let Some(cnav) = record.cnav.as_mut() else {
+            continue;
+        };
+        messages += 1;
+        cnav.flags = Some(5);
+        let entry = NavEntry::new(NavItem::Ephemeris(record));
+        let read = written(&entry, &NavHeader::new(V4_02)).unwrap();
+        assert_eq!(read.item, entry.item);
+        for version in [V4_00, V4_01] {
+            assert_refused(written(&entry, &NavHeader::new(version)), "cnav.flags");
+            assert_refused(written(&read, &NavHeader::new(version)), "cnav.flags");
+            let text = file_of(version, &format!("{}\n", read.text.join("\n")));
+            let file = parse_nav_file(&text).unwrap();
+            assert_eq!(file.departures().len(), 1);
+            assert_eq!(encode_nav_file(&file).unwrap(), text);
+            assert_eq!(parse_nav(&text).expect("strict"), vec![record]);
+        }
+        record.cnav.as_mut().unwrap().flags = None;
+        let entry = NavEntry::new(NavItem::Ephemeris(record));
+        assert!(written(&entry, &NavHeader::new(V4_00)).is_ok());
+    }
+    assert!(messages > 2, "{messages}");
+}
