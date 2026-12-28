@@ -68,6 +68,8 @@ jobs:
               || { echo "::error file=$lock::$lock does not match its manifests" >&2; stale=1; }
           done < <(git ls-files '*Cargo.lock')
           exit "$stale"
+      - name: Feature list matches the public interface
+        run: python3 scripts/interface-features.py --check
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
