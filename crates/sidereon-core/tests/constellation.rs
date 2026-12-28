@@ -473,3 +473,14 @@ fn diff_reports_field_changes() {
     assert!(diff.usability_changed[0].from);
     assert!(!diff.usability_changed[0].to);
 }
+
+#[test]
+fn the_error_of_a_satellite_name_can_be_named() {
+    fn read(
+        name: &str,
+    ) -> Result<sidereon_core::GnssSatelliteId, sidereon_core::ParseSatelliteIdError> {
+        name.parse()
+    }
+    assert_eq!(read("G05").map(|satellite| satellite.prn), Ok(5));
+    assert_eq!(read("G00"), Err(sidereon_core::ParseSatelliteIdError));
+}

@@ -24,6 +24,7 @@ NGS_BIN_NODATA	Constant behind a default, a limit or a format, for reference.
 NGS_BIN_NODATA_NEG	Constant behind a default, a limit or a format, for reference.
 PLANAR_FAST_PATH_MAX_RADIUS_M	Constant behind a default, a limit or a format, for reference.
 PROJ_GTX_NODATA	Constant behind a default, a limit or a format, for reference.
+ParseSatelliteIdError	Error type of the calls that return it.
 PrimitiveError	Error type of the calls that return it.
 ProjVgridshiftError	Error type of the calls that return it.
 Result	Error type of the calls that return it.
