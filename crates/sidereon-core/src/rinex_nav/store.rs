@@ -53,6 +53,11 @@ pub enum BroadcastSelectionPolicy {
     /// earlier `toe` than a stale unhealthy record (for example a GPS upload
     /// whose `toe` is 16 s off the hour), nearest-`toe` selects the stale
     /// unhealthy record and drops the satellite. For reproducing RTKLIB output.
+    ///
+    /// Of two SBAS records equally far from the query, the one sent later is taken.
+    /// RTKLIB counts the message frame time from the start of the week in every
+    /// version, also in RINEX 2.10, where it counts from the start of the day, and so
+    /// does this policy.
     RtklibNearestReference,
     /// Skip unusable records (unhealthy or accuracy above `MAX_VAR_EPH`) before
     /// ranking, and among in-window candidates prefer the latest known
@@ -116,6 +121,9 @@ pub struct BroadcastStore {
     rtklib_glonass_selection: Vec<usize>,
     sbas: Vec<SbasRecord>,
     sbas_selection: Vec<usize>,
+    /// `sbas_selection` with the frame times as RTKLIB takes them, for
+    /// [`BroadcastSelectionPolicy::RtklibNearestReference`].
+    nearest_sbas_selection: Vec<usize>,
     /// The known frame time of each of `sbas`, seconds since J2000 in GPS time.
     sbas_frame_time_j2000_s: Vec<Option<f64>>,
     rtklib_sbas_selection: Vec<usize>,
@@ -168,6 +176,7 @@ impl BroadcastStore {
             rtklib_glonass_selection: Vec::new(),
             sbas: Vec::new(),
             sbas_selection: Vec::new(),
+            nearest_sbas_selection: Vec::new(),
             sbas_frame_time_j2000_s: Vec::new(),
             rtklib_sbas_selection: Vec::new(),
             header: None,
@@ -241,7 +250,10 @@ impl BroadcastStore {
         let sbas_frame_time_j2000_s = timed_sbas.iter().map(known_sbas_frame_time_s).collect();
         let rtklib_selection = rtklib_nav_order(records.iter().map(rtklib_eph_key));
         let rtklib_glonass_selection = rtklib_nav_order(glonass.iter().map(rtklib_geph_key));
-        let rtklib_sbas_selection = rtklib_nav_order(timed_sbas.iter().map(rtklib_seph_key));
+        // `decode_seph` of RTKLIB (rinex.c) takes the stated number as a second of the
+        // week in every version, and that number decides its order.
+        let nearest_sbas_selection = sbas_selection_order(&sbas);
+        let rtklib_sbas_selection = rtklib_nav_order(sbas.iter().map(rtklib_seph_key));
         Ok(Self {
             records,
             modern,
@@ -254,6 +266,7 @@ impl BroadcastStore {
             rtklib_glonass_selection,
             sbas,
             sbas_selection,
+            nearest_sbas_selection,
             sbas_frame_time_j2000_s,
             rtklib_sbas_selection,
             broadcast_ionosphere: super::frames::broadcast_ionosphere_sets(
@@ -1593,7 +1606,7 @@ impl BroadcastStore {
             return Some((rec, t_j2000_s - rec.t0_j2000_s()));
         }
         let mut best: Option<(usize, f64)> = None;
-        for &index in &self.sbas_selection {
+        for &index in &self.nearest_sbas_selection {
             let record = &self.sbas[index];
             if record.satellite_id != sat {
                 continue;
@@ -1722,7 +1735,7 @@ impl BroadcastStore {
             return self.select_sbas_exact_latest_usable(sat, selection_epoch);
         }
         let mut best: Option<usize> = None;
-        for &record_index in &self.sbas_selection {
+        for &record_index in &self.nearest_sbas_selection {
             let record = &self.sbas[record_index];
             if record.satellite_id != sat
                 || !sbas_record_within_exact_limit(record, selection_epoch, SBAS_MAX_AGE_S)
@@ -5770,6 +5783,18 @@ mod exact_epoch_tests {
             (binary_epoch - 1_000_000_000.0).to_bits()
         );
         assert_ne!(binary_delta.to_bits(), decimal_delta.to_bits());
+    }
+
+    /// The order of the RTKLIB solve, and that of the default policy.
+    #[test]
+    fn the_rtklib_order_of_a_2_10_file_takes_the_stated_frame_times() {
+        let store = BroadcastStore::from_nav(&super::super::version_tests::geo_file_at_midnight([
+            86_300.0, 130.0,
+        ]))
+        .unwrap();
+        assert_eq!(store.rtklib_sbas_selection, [1, 0]);
+        assert_eq!(store.nearest_sbas_selection, [1, 0]);
+        assert_eq!(store.sbas_selection, [0, 1]);
     }
 
     #[test]
