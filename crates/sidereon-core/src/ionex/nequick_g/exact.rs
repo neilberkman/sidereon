@@ -34,7 +34,9 @@
 //! In a double-double evaluation a join whose exponent is clipped is the larger
 //! of its terms, with what the other one adds as a remainder.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 use super::series::{harmonics, InLanes, OneByOne, Point, Ray};
 use super::{normalize_lon_deg, NequickGRayEval};
@@ -155,6 +157,47 @@ pub(super) fn order<T: Real>(a: T, b: T) -> Step<Ordering> {
     }
 }
 
+type SkyInLanes = (
+    Sky<BoundedLanes>,
+    <InLanes as Point<BoundedLanes>>::Expansions,
+);
+
+/// The coefficients, the month, the UT and the receiver's latitude and longitude,
+/// by their bits: everything [`Sky::new`] reads.
+type SkyArguments = (u8, [u64; 6]);
+
+thread_local! {
+    static LAST_SKY: RefCell<Option<(SkyArguments, Rc<SkyInLanes>)>> = const { RefCell::new(None) };
+}
+
+/// [`Sky::new`] in the first arithmetic. The last one is kept, so the rays from one
+/// receiver to several satellites at one time share it.
+fn sky_in_lanes(coeffs: &GalileoNequickCoeffs, ends: &Ends<'_>) -> Step<Rc<SkyInLanes>> {
+    let ray = ends.ray;
+    let arguments = (
+        ray.month,
+        [
+            coeffs.ai0,
+            coeffs.ai1,
+            coeffs.ai2,
+            ray.utc_hours,
+            ray.station_lat_deg,
+            ends.lon_deg[0],
+        ]
+        .map(f64::to_bits),
+    );
+    LAST_SKY.with_borrow_mut(|last| {
+        if let Some((held, sky)) = last {
+            if *held == arguments {
+                return Ok(Rc::clone(sky));
+            }
+        }
+        let sky = Rc::new(Sky::new::<InLanes>(coeffs, ends)?);
+        *last = Some((arguments, Rc::clone(&sky)));
+        Ok(sky)
+    })
+}
+
 /// The value for `ray`, rounded once, or the reason why there is none.
 ///
 /// A result that some 2,200 bits do not tell from the midpoint of two doubles is
@@ -192,7 +235,10 @@ pub(super) fn evaluate(
         path,
         quantity,
     };
-    let [value, status] = BoundedLanes::round_all(model.results::<BoundedLanes, InLanes>())
+    let results = Model::or_status(
+        sky_in_lanes(coeffs, &model.ends).and_then(|sky| model.value_under::<_, InLanes>(&sky)),
+    );
+    let [value, status] = BoundedLanes::round_all(results)
         .map_or_else(|| nearest(&model), Ok)
         .or_else(Undecided::assume)
         .map_err(|_| Refusal::Undecided)?;
@@ -1315,14 +1361,21 @@ impl Model<'_> {
     }
 
     fn value<T: Real, S: Ray<T>>(&self) -> Step<T> {
-        let (sky, expansions) = Sky::new::<S>(self.coeffs, &self.ends)?;
+        self.value_under::<T, S>(&Sky::new::<S>(self.coeffs, &self.ends)?)
+    }
+
+    /// The value under what [`Sky::new`] gives for the receiver of the ray.
+    fn value_under<T: Real, S: Ray<T>>(
+        &self,
+        (sky, expansions): &(Sky<T>, S::Expansions),
+    ) -> Step<T> {
         let integral = match &self.path {
             Path::Empty => T::from(0.0),
             &Path::Vertical { low_m, high_m } => {
-                self.vertical::<T, S>(&sky, &expansions, low_m, high_m)?
+                self.vertical::<T, S>(sky, expansions, low_m, high_m)?
             }
             Path::Slant { knots, count } => {
-                self.slant::<T, S>(&sky, &expansions, &knots[..*count])?
+                self.slant::<T, S>(sky, expansions, &knots[..*count])?
             }
         };
         Ok(match self.quantity {
@@ -1338,7 +1391,11 @@ impl Model<'_> {
 impl Model<'_> {
     /// The value, and 1 instead of 0 where the profile equations have no solution.
     fn results<T: Real, S: Ray<T>>(&self) -> [T; 2] {
-        match self.value::<T, S>() {
+        Self::or_status(self.value::<T, S>())
+    }
+
+    fn or_status<T: Real>(value: Step<T>) -> [T; 2] {
+        match value {
             Ok(value) => [value, T::from(0.0)],
             Err(Stop::Undecided) => [T::undecided(), T::from(0.0)],
             Err(Stop::Profile) => [T::from(0.0), T::from(1.0)],
@@ -1433,6 +1490,48 @@ mod tests {
             ray,
             lon_deg: [ray.station_lon_deg, ray.satellite_lon_deg].map(normalize_lon_deg),
         }
+    }
+
+    /// Rays of several receivers in turn give the bits that each gives alone.
+    #[test]
+    fn rays_of_one_receiver_share_its_sky() {
+        let quantity = Quantity::Delay {
+            frequency_hz: 1.57542e9,
+        };
+        let other = GalileoNequickCoeffs {
+            ai0: 121.0,
+            ..COEFFICIENTS
+        };
+        let mut calls = Vec::new();
+        for ray in rays().take(4) {
+            let mut lower = ray;
+            lower.satellite_lat_deg = (0.9 * ray.satellite_lat_deg).clamp(-90.0, 90.0);
+            let mut later = ray;
+            later.utc_hours = ray.utc_hours + 0.5;
+            let mut moved = ray;
+            moved.station_height_m += 10.0;
+            calls.extend([
+                (COEFFICIENTS, ray),
+                (COEFFICIENTS, lower),
+                (COEFFICIENTS, moved),
+                (other, ray),
+                (COEFFICIENTS, later),
+                (COEFFICIENTS, ray),
+            ]);
+        }
+        let alone: Vec<_> = calls
+            .iter()
+            .map(|(coeffs, ray)| {
+                LAST_SKY.with_borrow_mut(|last| *last = None);
+                evaluate(coeffs, ray, quantity).map(f64::to_bits)
+            })
+            .collect();
+        assert!(alone.iter().all(Result::is_ok));
+        let in_turn: Vec<_> = calls
+            .iter()
+            .map(|(coeffs, ray)| evaluate(coeffs, ray, quantity).map(f64::to_bits))
+            .collect();
+        assert_eq!(in_turn, alone);
     }
 
     /// The first step decides these rays, with the results of the others.
