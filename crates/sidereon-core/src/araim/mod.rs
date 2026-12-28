@@ -31,7 +31,7 @@ mod exact;
 mod graded;
 mod integrity_solver;
 mod residue;
-mod subset_solutions;
+pub(crate) mod subset_solutions;
 
 #[cfg(test)]
 mod tests;

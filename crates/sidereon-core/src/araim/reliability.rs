@@ -5,8 +5,11 @@
 //! Netherlands Geodetic Commission, Publications on Geodesy 2(5).
 //! Teunissen, P. J. G. (2024), "Network Quality Control", TU Delft OPEN.
 
+use std::collections::BTreeSet;
+
 use crate::araim::ism::Ism;
 use crate::araim::protection::{design_row, gain_matrix_enu, ProtectionModel};
+use crate::araim::subset_solutions::names_a_satellite_twice;
 use crate::astro::math::cephes::normal_isf;
 use crate::astro::math::linear::{invert_symmetric_pd, normal_equations_weighted};
 use crate::quality::{QualityError, DEFAULT_P_FA};
@@ -21,7 +24,7 @@ const REDUNDANCY_TOL: f64 = 1.0e-10;
 /// One geometry row for pre-data reliability design.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RangeReliabilityRow {
-    /// Observation identifier echoed into the report.
+    /// Observation identifier echoed into the report. Every row has its own.
     pub id: String,
     /// Linearized design row for this range observation.
     pub design_row: Vec<f64>,
@@ -171,7 +174,8 @@ pub fn reliability_design(
 /// Compute reliability for ARAIM geometry using the same ENU gain matrix as MHSS.
 ///
 /// The protection model supplies the range sigmas. The calculation is pre-data
-/// and does not consume residuals or measured pseudoranges.
+/// and does not consume residuals or measured pseudoranges. A satellite named
+/// twice is [`AraimError::InsufficientGeometry`].
 pub fn reliability_araim(
     geometry: &AraimGeometry,
     model: &dyn ProtectionModel,
@@ -217,7 +221,7 @@ fn araim_rows(
     model: &dyn ProtectionModel,
 ) -> Result<Vec<RangeReliabilityRow>, AraimError> {
     let n_params = geometry_state_len(geometry)?;
-    if geometry.rows.len() < n_params {
+    if geometry.rows.len() < n_params || names_a_satellite_twice(geometry) {
         return Err(AraimError::InsufficientGeometry);
     }
     let mut rows = Vec::with_capacity(geometry.rows.len());
@@ -266,8 +270,9 @@ fn validate_reliability_rows(rows: &[RangeReliabilityRow]) -> Result<usize, Qual
     if n_params == 0 || rows.len() < n_params {
         return Err(QualityError::InvalidDesign);
     }
+    let mut ids = BTreeSet::new();
     for row in rows {
-        if row.design_row.len() != n_params {
+        if row.design_row.len() != n_params || !ids.insert(row.id.as_str()) {
             return Err(QualityError::InvalidDesign);
         }
         validate::finite_slice(&row.design_row, "reliability design row")
@@ -487,6 +492,16 @@ mod tests {
     }
 
     #[test]
+    fn a_row_named_twice_is_refused() {
+        let mut rows = algebraic_rows();
+        rows[2].id = rows[0].id.clone();
+        assert_eq!(
+            reliability_design(&rows, &ReliabilityOptions::default()),
+            Err(QualityError::InvalidDesign)
+        );
+    }
+
+    #[test]
     fn baarda_wtest_constant_and_monotonicity_are_pinned() {
         let lambda0 = wtest_noncentrality(1.0e-3, 0.20).expect("canonical lambda");
         let delta0 = lambda0.sqrt();
@@ -574,6 +589,17 @@ mod tests {
         .expect("one station report");
         assert_eq!(one.summary.n_uncheckable, 2);
         assert!(one.per_observation.iter().all(|obs| obs.mdb_m.is_none()));
+    }
+
+    #[test]
+    fn an_araim_satellite_named_twice_is_refused() {
+        let mut geometry = simple_araim_geometry();
+        geometry.rows.push(geometry.rows[0]);
+        let options = options_with_lambda(LAMBDA_BAARDA_4DP);
+        assert_eq!(
+            reliability_araim(&geometry, &UnitProtectionModel, &options),
+            Err(AraimError::InsufficientGeometry)
+        );
     }
 
     #[test]
