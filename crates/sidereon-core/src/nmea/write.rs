@@ -10,7 +10,7 @@ use super::{
 };
 
 /// Serializes the GGA fields in `gga` into a checksummed `$<talker>GGA,...*HH\r\n` sentence.
-/// An optional [`NmeaTime`] must have `decimals == 2` and nanoseconds on the centisecond grid, latitude and longitude must be supplied together, and [`NmeaTalker::code`] must accept `talker`; violations return [`NmeaError::InvalidInput`].
+/// An optional [`NmeaTime`] must be a time of day with `decimals == 2` and nanoseconds on the centisecond grid, a coordinate must lie on the Earth with at most 9 decimals, numbers must be finite, the sentence must fit in 1024 bytes, latitude and longitude must be supplied together, and [`NmeaTalker::code`] must accept `talker`; violations return [`NmeaError::InvalidInput`].
 /// The output uses the parser's GGA field order, preserves stored coordinate minute precision and derives hemisphere letters from `negative`, formats HDOP with two decimals and altitude, geoid separation, and differential age with one, pads satellite and station identifiers to widths 2 and 4, emits `M` for present height fields, XORs the address and fields for the checksum, and ends with `\r\n`.
 pub fn write_gga(talker: NmeaTalker, gga: &Gga) -> Result<String, NmeaError> {
     if let Some(time) = gga.time {
@@ -39,11 +39,13 @@ pub fn write_gga(talker: NmeaTalker, gga: &Gga) -> Result<String, NmeaError> {
     body.push(char::from(talker[0]));
     body.push(char::from(talker[1]));
     body.push_str("GGA,");
-    push_opt(&mut body, gga.time.map(format_time));
+    push_opt(&mut body, gga.time.map(format_variable_time).transpose()?);
     body.push(',');
     push_opt(
         &mut body,
-        gga.latitude.map(|coord| format_coordinate(coord, true)),
+        gga.latitude
+            .map(|coord| validate_and_format_coordinate(coord, true))
+            .transpose()?,
     );
     body.push(',');
     if let Some(latitude) = gga.latitude {
@@ -52,7 +54,9 @@ pub fn write_gga(talker: NmeaTalker, gga: &Gga) -> Result<String, NmeaError> {
     body.push(',');
     push_opt(
         &mut body,
-        gga.longitude.map(|coord| format_coordinate(coord, false)),
+        gga.longitude
+            .map(|coord| validate_and_format_coordinate(coord, false))
+            .transpose()?,
     );
     body.push(',');
     if let Some(longitude) = gga.longitude {
@@ -70,11 +74,11 @@ pub fn write_gga(talker: NmeaTalker, gga: &Gga) -> Result<String, NmeaError> {
             .map(|satellites| format!("{satellites:02}")),
     );
     body.push(',');
-    push_opt(&mut body, gga.hdop.map(|value| fixed_decimals(value, 2)));
+    push_opt(&mut body, fixed_field(gga.hdop, 2, "hdop")?);
     body.push(',');
     push_opt(
         &mut body,
-        gga.altitude_msl_m.map(|value| fixed_decimals(value, 1)),
+        fixed_field(gga.altitude_msl_m, 1, "altitude_msl_m")?,
     );
     body.push(',');
     if gga.altitude_msl_m.is_some() {
@@ -83,7 +87,7 @@ pub fn write_gga(talker: NmeaTalker, gga: &Gga) -> Result<String, NmeaError> {
     body.push(',');
     push_opt(
         &mut body,
-        gga.geoid_separation_m.map(|value| fixed_decimals(value, 1)),
+        fixed_field(gga.geoid_separation_m, 1, "geoid_separation_m")?,
     );
     body.push(',');
     if gga.geoid_separation_m.is_some() {
@@ -92,7 +96,7 @@ pub fn write_gga(talker: NmeaTalker, gga: &Gga) -> Result<String, NmeaError> {
     body.push(',');
     push_opt(
         &mut body,
-        gga.differential_age_s.map(|value| fixed_decimals(value, 1)),
+        fixed_field(gga.differential_age_s, 1, "differential_age_s")?,
     );
     body.push(',');
     push_opt(
@@ -101,26 +105,28 @@ pub fn write_gga(talker: NmeaTalker, gga: &Gga) -> Result<String, NmeaError> {
             .map(|station| format!("{station:04}")),
     );
 
-    let checksum = checksum_body(&body);
-    let mut sentence = String::with_capacity(body.len() + 6);
-    let _ = write!(&mut sentence, "${body}*{checksum:02X}\r\n");
-    Ok(sentence)
+    finalize_checksummed_sentence(&body)
+}
+
+/// A number with `decimals` decimals, refused when it is not finite.
+fn fixed_field(
+    value: Option<f64>,
+    decimals: usize,
+    field: &'static str,
+) -> Result<Option<String>, NmeaError> {
+    match value {
+        Some(value) if !value.is_finite() => Err(NmeaError::InvalidInput {
+            field,
+            reason: "must be finite",
+        }),
+        value => Ok(value.map(|value| fixed_decimals(value, decimals))),
+    }
 }
 
 fn push_opt(body: &mut String, value: Option<String>) {
     if let Some(value) = value {
         body.push_str(&value);
     }
-}
-
-fn format_time(time: NmeaTime) -> String {
-    format!(
-        "{:02}{:02}{:02}.{:02}",
-        time.hour,
-        time.minute,
-        time.second,
-        time.nanos / 10_000_000
-    )
 }
 
 fn format_coordinate(coordinate: NmeaCoordinate, is_latitude: bool) -> String {
