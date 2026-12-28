@@ -43,6 +43,7 @@ pub struct NtripConfig {
     pub credentials: Option<NtripCredentials>,
     /// Product text placed after `NTRIP ` in the `User-Agent` header.
     /// It must be nonempty, contain exactly one `/`, and contain no ASCII control or whitespace byte.
+    /// The default is `sidereon/` and the version of this crate, so it changes with each version.
     pub user_agent_product: String,
     /// Optional positive, finite interval in seconds used to pace GGA messages while streaming.
     /// `None` disables GGA output; with `Some`, the first message is immediately due and later messages require at least this interval since the last one.

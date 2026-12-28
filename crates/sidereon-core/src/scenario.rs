@@ -1124,6 +1124,11 @@ impl SyntheticObservationSet {
     }
 
     /// Deterministic FNV-1a fingerprint over output bits.
+    ///
+    /// The fingerprint covers [`Self::engine_version`], which contains the version of
+    /// this crate. The same scenario therefore has another fingerprint in another
+    /// version of the crate, even with the same observations. Compare fingerprints of
+    /// one version only.
     pub fn determinism_fingerprint(&self) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         hash_u64(&mut hash, self.schema_version as u64);
