@@ -7,6 +7,7 @@ All notable changes to `sidereon-core` are documented here.
 ### Added
 
 - `astro::passes::PassError::sgp4_code`: the SGP4 error code with which SGP4 refused the elements of a pass search.
+- `positioning::Corrections` has a `Default`: ionosphere and troposphere on, as in `RinexSppOptions`.
 
 ### Changed
 

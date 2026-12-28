@@ -660,6 +660,13 @@ impl Corrections {
     };
 }
 
+/// Both corrections, [`Corrections::IONO_TROPO`].
+impl Default for Corrections {
+    fn default() -> Self {
+        Self::IONO_TROPO
+    }
+}
+
 /// Broadcast Klobuchar coefficients for the ionosphere term.
 /// A zero coefficient norm selects RTKLIB's 2004-01-01 defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
