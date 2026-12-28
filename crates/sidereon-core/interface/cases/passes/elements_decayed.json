@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "id": "passes.elements_decayed",
+  "feature": "passes.find_elements",
+  "title": "A satellite that decays before the window is refused; it is not a satellite without passes.",
+  "call": "passes.find_elements",
+  "input": {
+    "elements": {
+      "epoch": {
+        "scale": "UTC",
+        "unix_us": 1530645957304128
+      },
+      "bstar": 0.1,
+      "eccentricity": 0.0003435,
+      "inclination_deg": 51.6414,
+      "right_ascension_deg": 295.8524,
+      "argument_of_perigee_deg": 262.6267,
+      "mean_anomaly_deg": 204.2868,
+      "mean_motion_rev_per_day": 15.54005638
+    },
+    "station": {
+      "latitude_deg": 51.5074,
+      "longitude_deg": -0.1278,
+      "altitude_m": 11.0
+    },
+    "start": {
+      "scale": "UTC",
+      "unix_us": 1533410757304128
+    },
+    "end": {
+      "scale": "UTC",
+      "unix_us": 1533497157304128
+    }
+  },
+  "options": {},
+  "expect": {
+    "error": {
+      "kind": "invalid_input",
+      "field": "elements"
+    }
+  }
+}
