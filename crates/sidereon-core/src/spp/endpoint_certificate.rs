@@ -316,7 +316,7 @@ pub(super) fn certify(
     let model = SppModelRecipe::reference();
     let reference_selection = super::select_at_with_epoch(
         source,
-        inputs,
+        &crate::spp::Prepared::stated(inputs),
         model,
         None,
         reference.position_ecef_m,
@@ -326,7 +326,7 @@ pub(super) fn certify(
     .map_err(|_| EndpointCertificateError::SourceRefused)?;
     let solution_selection = super::select_at_with_epoch(
         source,
-        inputs,
+        &crate::spp::Prepared::stated(inputs),
         model,
         None,
         native_endpoint.position_ecef_m,
@@ -387,7 +387,7 @@ pub(super) fn certify(
     )?;
     let prestate_selection = super::select_at_with_epoch(
         source,
-        inputs,
+        &crate::spp::Prepared::stated(inputs),
         model,
         None,
         lsq_center.position_ecef_m,

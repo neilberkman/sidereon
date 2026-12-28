@@ -833,6 +833,13 @@ fn decode_v4_frame(block: &[&str], version: NavVersion) -> NavEntry {
     }
 }
 
+/// What a frame marker states after its message token, which is a part of it: the
+/// message subtype.
+fn v4_subtype<'a>(marker: &'a str, msg_token: &str) -> &'a str {
+    let end = msg_token.as_ptr() as usize - marker.as_ptr() as usize + msg_token.len();
+    marker[end..].trim()
+}
+
 fn decode_v4_data_frame(frame_type: &str, marker: &str, body: &[&str]) -> NavEntry {
     let kind = match frame_type {
         "STO" => NavEntryKind::SystemTimeOffset,
@@ -870,7 +877,13 @@ fn decode_v4_data_frame(frame_type: &str, marker: &str, body: &[&str]) -> NavEnt
             .map(|d| (NavItem::SystemTimeOffset(d.value), d.departures)),
         NavEntryKind::EarthOrientation => parse_eop_frame(body, satellite_id, sv, msg_token)
             .map(|d| (NavItem::EarthOrientation(d.value), d.departures)),
-        _ => match parse_ion_frame(body, satellite_id, sv, msg_token) {
+        _ => match parse_ion_frame(
+            body,
+            satellite_id,
+            sv,
+            msg_token,
+            v4_subtype(marker, msg_token),
+        ) {
             Ok(Some(d)) => Ok((NavItem::Ionosphere(d.value), d.departures)),
             Ok(None) => return not_decoded(kind, system, sv, msg_token),
             Err(error) => Err(error),

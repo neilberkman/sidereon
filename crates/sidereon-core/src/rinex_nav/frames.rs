@@ -4,6 +4,7 @@
 use crate::format::columns::raw_field;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::ionex::GalileoNequickCoeffs;
+use crate::spp::{BroadcastIonosphere, KlobucharCoeffs};
 use crate::validate;
 
 use super::{
@@ -80,11 +81,13 @@ impl EarthOrientation {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum IonosphereModel {
     /// Klobuchar coefficients: GPS and QZSS `LNAV` and `CNVX`, BeiDou `D1D2`, NavIC
-    /// `LNAV`. The ninth value is the region code QZSS states, as read.
+    /// `LNAV`. QZSS states the area of its set: as the ninth value up to RINEX 4.01, and as
+    /// the subtype `WIDE` or `JAPN` in the frame marker from RINEX 4.02 on.
     Klobuchar {
         /// The alpha and beta coefficients.
         coefficients: KlobucharAlphaBeta,
-        /// The ninth value, as stated.
+        /// The region code: the ninth value, as stated, or 0 for `WIDE` and 1 for `JAPN`.
+        /// `None` is the wide area too.
         region_code: Option<f64>,
     },
     /// Galileo NeQuick-G coefficients (`IFNV`) and disturbance flags.
@@ -190,34 +193,62 @@ pub(crate) fn ionosphere_in_effect(
     iono
 }
 
-/// The BeiDou Klobuchar sets of `frames` with the GPS time each is transmitted at, in
-/// the order of `frames`, without sets of zeros.
-pub(crate) fn beidou_klobuchar_sets(frames: &[IonosphereFrame]) -> Vec<(f64, KlobucharAlphaBeta)> {
-    frames
-        .iter()
-        .filter(|frame| frame.satellite_id.system == GnssSystem::BeiDou)
-        .filter_map(|frame| match frame.model {
-            IonosphereModel::Klobuchar { coefficients, .. } if !coefficients.is_zero() => {
-                Some((frame.transmission_gpst_j2000_s(), coefficients))
-            }
-            _ => None,
+/// The sets a solve reads, each with the GPS time it is in effect from: those of the
+/// header from the start, then one entry for each frame of `frames` that changes them.
+/// The sets are those of [`ionosphere_in_effect`], with the QZSS sets by the area their
+/// frame states.
+pub(crate) fn broadcast_ionosphere_sets(
+    header: &IonoCorrections,
+    frames: &[IonosphereFrame],
+) -> Vec<(f64, BroadcastIonosphere)> {
+    let klobuchar = |set: KlobucharAlphaBeta| {
+        (!set.is_zero()).then_some(KlobucharCoeffs {
+            alpha: set.alpha,
+            beta: set.beta,
         })
-        .collect()
+    };
+    let mut sets = BroadcastIonosphere {
+        gps: header.gps.and_then(klobuchar),
+        beidou: header.beidou.and_then(klobuchar),
+        navic: header.navic.and_then(klobuchar),
+        galileo: header.galileo,
+        ..BroadcastIonosphere::default()
+    };
+    let mut in_effect = vec![(f64::NEG_INFINITY, sets)];
+    for frame in frames {
+        let before = sets;
+        match frame.model {
+            IonosphereModel::Klobuchar {
+                coefficients,
+                region_code,
+            } => {
+                let set = match frame.satellite_id.system {
+                    GnssSystem::Gps => &mut sets.gps,
+                    GnssSystem::BeiDou => &mut sets.beidou,
+                    GnssSystem::Navic => &mut sets.navic,
+                    GnssSystem::Qzss => match region_code {
+                        None | Some(QZSS_WIDE_AREA) => &mut sets.qzss_wide_area,
+                        Some(QZSS_JAPAN_AREA) => &mut sets.qzss_japan_area,
+                        Some(_) => continue,
+                    },
+                    _ => continue,
+                };
+                *set = klobuchar(coefficients).or(*set);
+            }
+            IonosphereModel::NequickG { coefficients, .. } => sets.galileo = Some(coefficients),
+            IonosphereModel::Bdgim(_) => {}
+        }
+        if sets != before {
+            in_effect.push((frame.transmission_gpst_j2000_s(), sets));
+        }
+    }
+    in_effect
 }
 
-/// The BeiDou Klobuchar set of [`ionosphere_in_effect`] at `t_gpst_j2000_s`, from the
-/// sets [`beidou_klobuchar_sets`] lists.
-pub(crate) fn beidou_klobuchar_in_effect(
-    header: &IonoCorrections,
-    sets: &[(f64, KlobucharAlphaBeta)],
-    t_gpst_j2000_s: f64,
-) -> Option<KlobucharAlphaBeta> {
-    let transmitted = sets.partition_point(|&(sent_s, _)| sent_s <= t_gpst_j2000_s);
-    match sets[..transmitted].last() {
-        Some(&(_, set)) => Some(set),
-        None => header.beidou.filter(|set| !set.is_zero()),
-    }
-}
+/// The region codes of a RINEX 4 QZSS ionosphere frame (RINEX 4.01, table A32), for which
+/// RINEX 4.02 has the subtypes `WIDE` and `JAPN` (table A35).
+pub(super) const QZSS_WIDE_AREA: f64 = 0.0;
+pub(super) const QZSS_JAPAN_AREA: f64 = 1.0;
 
 fn optional_text(line: &str, start: usize, end: usize) -> Option<String> {
     let value = raw_field(line, start, end).trim();
@@ -350,6 +381,7 @@ pub(crate) fn parse_ion_frame(
     satellite_id: GnssSatelliteId,
     sat: &str,
     message_token: &str,
+    subtype: &str,
 ) -> Result<Option<Decoded<IonosphereFrame>>, NavParseError> {
     const FIELD: &str = "ionospheric correction";
     enum Kind {
@@ -400,7 +432,11 @@ pub(crate) fn parse_ion_frame(
                 alpha: [need(0)?, need(1)?, need(2)?, need(3)?],
                 beta: [need(4)?, need(5)?, need(6)?, need(7)?],
             },
-            region_code: values.get(8).copied().flatten(),
+            region_code: values.get(8).copied().flatten().or(match subtype {
+                "WIDE" => Some(QZSS_WIDE_AREA),
+                "JAPN" => Some(QZSS_JAPAN_AREA),
+                _ => None,
+            }),
         },
         Kind::Nequick => IonosphereModel::NequickG {
             coefficients: GalileoNequickCoeffs {

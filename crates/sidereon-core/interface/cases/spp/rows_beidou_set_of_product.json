@@ -88,16 +88,16 @@
   "expect": {
     "values": {
       "position_m": [
-        "f64:414b544a3a1daafa",
-        "f64:412040db08a78a5f",
-        "f64:4153f61b4f93e56d"
+        "f64:414b544a4551c1bf",
+        "f64:412040db0cea1d71",
+        "f64:4153f61b58cb3b47"
       ],
-      "clock_s": "f64:3f3f842996297fe5",
+      "clock_s": "f64:3f3f842d108794ab",
       "latitude_longitude_rad": [
-        "f64:3feefe532865ec88",
-        "f64:3fc2e48a79abf906"
+        "f64:3feefe53292cb041",
+        "f64:3fc2e48a76eb463c"
       ],
-      "height_m": "f64:404a1519ab600000",
+      "height_m": "f64:404a2aa7f76e0000",
       "used_satellites": [
         "C05",
         "C07",
@@ -113,18 +113,18 @@
         "C34"
       ],
       "residuals_m": [
-        "f64:bfe5add820800000",
-        "f64:bfa6b10d08000000",
-        "f64:3fa471b7b8000000",
-        "f64:3fc47d1e3e000000",
-        "f64:bfdb96cc51000000",
-        "f64:3fa5f432f8000000",
-        "f64:3fd093ff7b000000",
-        "f64:3fd60e765f000000"
+        "f64:bfe4e957d3140000",
+        "f64:bfa1c4cfb1400000",
+        "f64:3fa22e4e0ec00000",
+        "f64:3fc3cb177bb00000",
+        "f64:bfdb2d861a280000",
+        "f64:3fa3d64c4ec00000",
+        "f64:3fcfad7ff3b00000",
+        "f64:3fd5f7e8a9d80000"
       ],
-      "residual_rms_m": "f64:3fd5011d4cf64650",
-      "gdop": "f64:4003241de17ee4c0",
-      "pdop": "f64:40005b60ffe5484a",
+      "residual_rms_m": "f64:3fd46b4034b396ad",
+      "gdop": "f64:4003241ddf6a96ce",
+      "pdop": "f64:40005b60fe6faf96",
       "converged": true,
       "ionosphere_applied": true,
       "troposphere_applied": true,

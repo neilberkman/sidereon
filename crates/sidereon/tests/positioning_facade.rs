@@ -228,7 +228,7 @@ E01  23456789.125\n",
     let options = RinexSppOptions::default_for(&obs).unwrap();
     assert_eq!(
         options.galileo_ionosphere,
-        GalileoIonosphereModel::GpsKlobuchar
+        GalileoIonosphereModel::Broadcast
     );
     let options = options.with_galileo_ionosphere(GalileoIonosphereModel::NequickG);
     let actual = sidereon::spp_inputs_from_rinex_obs(&obs, &source, &options).unwrap();

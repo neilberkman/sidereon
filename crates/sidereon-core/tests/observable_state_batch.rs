@@ -10,7 +10,7 @@ use sidereon_core::observables::{
     predict, pseudorange_transmit_geometry, pseudorange_transmit_satellite_state,
     pseudorange_transmit_velocity_m_s, ObservableState, ObservablesError, PredictOptions,
 };
-use sidereon_core::positioning::{solve, Observation, SolveInputs};
+use sidereon_core::positioning::{solve, Corrections, Observation, SolveInputs};
 use sidereon_core::ppp_corrections::CivilDateTime;
 use sidereon_core::precise_positioning::{extrapolated_sats, FloatEpoch, FloatObservation};
 use sidereon_core::scenario::{
@@ -384,6 +384,7 @@ fn a_single_point_solve_names_the_extrapolated_satellites() {
             t_rx_j2000_s: t_rx,
             t_rx_second_of_day_s: 85_500.0 + after_s,
             day_of_year: 175.0,
+            corrections: Corrections::NONE,
             ..SolveInputs::default()
         };
         let solved = solve(&sp3, &inputs, false).expect("a fix");

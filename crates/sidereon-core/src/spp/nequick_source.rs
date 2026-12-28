@@ -1,5 +1,6 @@
 //! An ephemeris source with a chosen NeQuick-G arithmetic.
 
+use super::ionosphere::BroadcastIonosphere;
 use super::source::{
     ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay,
     PositionOptionalClock, RtklibPlacedSatellite, RtklibPreciseState,
@@ -51,13 +52,40 @@ use crate::positioning::{RinexSppAssemblySource, RinexSppBroadcastCorrections};
 pub struct NequickGArithmeticSource<'a, S: ?Sized> {
     source: &'a S,
     arithmetic: NequickGArithmetic,
+    ionosphere: Option<BroadcastIonosphere>,
 }
 
 impl<'a, S: ?Sized> NequickGArithmeticSource<'a, S> {
     /// `source` with `arithmetic` for NeQuick-G.
     #[must_use]
     pub const fn new(source: &'a S, arithmetic: NequickGArithmetic) -> Self {
-        Self { source, arithmetic }
+        Self {
+            source,
+            arithmetic,
+            ionosphere: None,
+        }
+    }
+
+    /// Solves take the ionosphere coefficients `sets` instead of those of the source, at
+    /// every epoch, where their inputs state none. RINEX and RTCM assembly puts them in
+    /// the inputs.
+    ///
+    /// These are the coefficients of a product the source does not hold, or the QZSS and
+    /// NavIC sets, which [`SolveInputs`](super::SolveInputs) has no field for: without
+    /// them, these satellites take the GPS set.
+    #[must_use]
+    pub const fn with_broadcast_ionosphere(mut self, sets: BroadcastIonosphere) -> Self {
+        self.ionosphere = Some(sets);
+        self
+    }
+
+    /// Put the stated ionosphere coefficients in `corrections`.
+    fn put_ionosphere(&self, corrections: &mut RinexSppBroadcastCorrections) {
+        if let Some(sets) = self.ionosphere {
+            corrections.klobuchar = sets.gps.unwrap_or(super::KlobucharCoeffs::UNSTATED);
+            corrections.beidou_klobuchar = sets.beidou;
+            corrections.galileo_nequick = sets.galileo;
+        }
     }
 
     /// The wrapped source.
@@ -261,7 +289,19 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for NequickGArithmeticSource<'
         &self,
         t_gpst_j2000_s: f64,
     ) -> Option<crate::spp::KlobucharCoeffs> {
-        EphemerisSource::beidou_klobuchar_at_gpst_j2000_s(self.source, t_gpst_j2000_s)
+        match self.ionosphere {
+            Some(sets) => sets.beidou,
+            None => EphemerisSource::beidou_klobuchar_at_gpst_j2000_s(self.source, t_gpst_j2000_s),
+        }
+    }
+
+    fn broadcast_ionosphere_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> crate::spp::BroadcastIonosphere {
+        self.ionosphere.unwrap_or_else(|| {
+            EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s(self.source, t_gpst_j2000_s)
+        })
     }
 
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
@@ -640,7 +680,9 @@ impl<S: RinexSppAssemblySource + ?Sized> RinexSppAssemblySource
     for NequickGArithmeticSource<'_, S>
 {
     fn rinex_spp_broadcast_corrections(&self) -> RinexSppBroadcastCorrections {
-        RinexSppAssemblySource::rinex_spp_broadcast_corrections(self.source)
+        let mut corrections = RinexSppAssemblySource::rinex_spp_broadcast_corrections(self.source);
+        self.put_ionosphere(&mut corrections);
+        corrections
     }
 
     fn rinex_spp_ionosphere_at(
@@ -648,7 +690,8 @@ impl<S: RinexSppAssemblySource + ?Sized> RinexSppAssemblySource
         t_j2000_s: f64,
         corrections: &mut RinexSppBroadcastCorrections,
     ) {
-        RinexSppAssemblySource::rinex_spp_ionosphere_at(self.source, t_j2000_s, corrections)
+        RinexSppAssemblySource::rinex_spp_ionosphere_at(self.source, t_j2000_s, corrections);
+        self.put_ionosphere(corrections);
     }
 
     fn rinex_spp_receive_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
@@ -678,39 +721,65 @@ mod tests {
     /// wrapped source, whose answer would otherwise be replaced by the default.
     #[test]
     fn every_method_reaches_the_wrapped_source() {
-        let wrapper = include_str!("nequick_source.rs");
-        for (text, name, head) in [
+        let own = include_str!("nequick_source.rs");
+        let wrapper = own;
+        let positioning = include_str!("../positioning.rs");
+        for (text, name, wrapper, head) in [
             (
                 include_str!("source.rs"),
                 "EphemerisSource",
+                wrapper,
                 "\nimpl<S: EphemerisSource + ?Sized> EphemerisSource for",
             ),
             (
                 include_str!("../observables.rs"),
                 "ObservableEphemerisSource",
+                wrapper,
                 "\nimpl<S: ObservableEphemerisSource + ?Sized> ObservableEphemerisSource\n",
             ),
             (
-                include_str!("../positioning.rs"),
+                positioning,
                 "RinexSppAssemblySource",
+                wrapper,
                 "\nimpl<S: RinexSppAssemblySource + ?Sized> RinexSppAssemblySource\n",
+            ),
+            (
+                include_str!("../observables.rs"),
+                "ObservableEphemerisSource",
+                positioning,
+                "\nimpl<E: EphemerisSource + ObservableEphemerisSource + ?Sized> ObservableEphemerisSource\n",
             ),
         ] {
             let required = methods(text, &format!("\npub trait {name} {{"));
             let written = methods(wrapper, head);
             assert!(required.len() > 2, "{name}");
             assert_eq!(required.len(), written.len(), "{name}");
-            for (method, _) in required {
+            for (method, _) in &required {
                 let (_, body) = written
                     .iter()
-                    .find(|(written, _)| *written == method)
+                    .find(|(written, _)| written == method)
                     .unwrap_or_else(|| panic!("{name}::{method} is not passed on"));
                 let body: String = body.split_whitespace().collect();
-                let call = if method == "nequick_g_arithmetic" {
+                // The stated ionosphere sets go before those of the wrapped source.
+                let states_ionosphere = std::ptr::eq(wrapper, own)
+                    && [
+                        "beidou_klobuchar_at_gpst_j2000_s",
+                        "broadcast_ionosphere_at_gpst_j2000_s",
+                        "rinex_spp_broadcast_corrections",
+                        "rinex_spp_ionosphere_at",
+                    ]
+                    .contains(method);
+                if states_ionosphere {
+                    assert!(body.contains("ionosphere"), "{name}::{method}");
+                    assert!(body.contains("(self.source"), "{name}::{method}");
+                    continue;
+                }
+                let call = if *method == "nequick_g_arithmetic" {
                     "{self.arithmetic}".to_owned()
                 } else {
                     format!("{{{name}::{method}(self.source")
                 };
+                let body = body.replace("self.ephemeris", "self.source");
                 assert!(body.contains(&call), "{name}::{method}");
             }
         }

@@ -20,8 +20,8 @@ use super::{
     cnav_ura_nominal_m, gps_minus_utc_at_utc_j2000_s, is_beidou_geo, keplerian_max_dtoe_s,
     parse_nav_file, week_tow_native_j2000_s, BeidouSppSignal, BroadcastGroupDelays, BroadcastIssue,
     BroadcastRecord, CnavParameters, GlonassRecord, IonoCorrections, IonosphereFrame,
-    KlobucharAlphaBeta, NavDiagnostic, NavHeader, NavMessage, NavParseError, SbasRecord,
-    SkippedNavBlock, EPHPOS_STEP_S, GLONASS_MAX_AGE_S, J2000_GPS_SECONDS_OF_WEEK, SBAS_MAX_AGE_S,
+    NavDiagnostic, NavHeader, NavMessage, NavParseError, SbasRecord, SkippedNavBlock,
+    EPHPOS_STEP_S, GLONASS_MAX_AGE_S, J2000_GPS_SECONDS_OF_WEEK, SBAS_MAX_AGE_S,
 };
 use super::{ephpos_stepped_tk, query_native_time, toe_native_j2000_s};
 use crate::astro::time::model::GnssWeekTow;
@@ -121,8 +121,9 @@ pub struct BroadcastStore {
     iono: IonoCorrections,
     /// The RINEX 4 `> ION` frames in transmission order.
     iono_frames: Vec<IonosphereFrame>,
-    /// The BeiDou Klobuchar sets of `iono_frames`, for the lookup of a solve.
-    beidou_klobuchar_sets: Vec<(f64, KlobucharAlphaBeta)>,
+    /// The sets in effect from the transmission of each of `iono_frames` on, for the
+    /// lookup of a solve. The first is that of the header.
+    broadcast_ionosphere: Vec<(f64, crate::spp::BroadcastIonosphere)>,
     skipped: Vec<SkippedNavBlock>,
     departures: Vec<NavDiagnostic>,
     message_preference: NavMessagePreference,
@@ -169,7 +170,7 @@ impl BroadcastStore {
             header: None,
             iono: IonoCorrections::default(),
             iono_frames: Vec::new(),
-            beidou_klobuchar_sets: Vec::new(),
+            broadcast_ionosphere: Vec::new(),
             skipped: Vec::new(),
             departures: Vec::new(),
             message_preference: NavMessagePreference::default(),
@@ -245,9 +246,12 @@ impl BroadcastStore {
             sbas,
             sbas_selection,
             rtklib_sbas_selection,
+            broadcast_ionosphere: super::frames::broadcast_ionosphere_sets(
+                &file.header.iono,
+                &iono_frames,
+            ),
             iono: file.header.iono,
             header: Some(file.header),
-            beidou_klobuchar_sets: super::frames::beidou_klobuchar_sets(&iono_frames),
             iono_frames,
             skipped,
             departures,
@@ -3553,15 +3557,23 @@ impl EphemerisSource for BroadcastStore {
         &self,
         t_gpst_j2000_s: f64,
     ) -> Option<crate::spp::KlobucharCoeffs> {
-        super::frames::beidou_klobuchar_in_effect(
-            &self.iono,
-            &self.beidou_klobuchar_sets,
-            t_gpst_j2000_s,
-        )
-        .map(|set| crate::spp::KlobucharCoeffs {
-            alpha: set.alpha,
-            beta: set.beta,
-        })
+        self.broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
+            .beidou
+    }
+
+    /// The sets [`BroadcastStore::iono_corrections_at`] gives for the epoch. A QZSS set
+    /// is the latest one transmitted for its area, which the region code of a RINEX 4
+    /// frame states; a header row states no area, and its set is not used.
+    fn broadcast_ionosphere_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> crate::spp::BroadcastIonosphere {
+        let sets = &self.broadcast_ionosphere;
+        let in_effect = sets.partition_point(|&(from_s, _)| from_s <= t_gpst_j2000_s);
+        sets[..in_effect]
+            .last()
+            .map(|&(_, set)| set)
+            .unwrap_or_default()
     }
 
     fn beidou_spp_group_delay_s(

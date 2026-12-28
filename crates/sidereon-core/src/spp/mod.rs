@@ -65,7 +65,6 @@ use crate::astro::math::portable;
 use crate::astro::time::{ExactEpoch, RtklibEpoch};
 use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
 use nalgebra::{DMatrix, DVector};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(test, sidereon_repo_tests))]
@@ -83,6 +82,7 @@ mod estpos;
 mod fallback;
 #[cfg(all(test, sidereon_repo_tests))]
 mod interval_certificate;
+mod ionosphere;
 mod nequick_memo;
 mod nequick_source;
 #[cfg(all(test, sidereon_repo_tests))]
@@ -105,6 +105,8 @@ pub use fallback::{
     solve_broadcast, solve_with_fallback, solve_with_fallback_with_options, BroadcastReason,
     FallbackError, FallbackOptions, FallbackPolicyError, FixSource, SourcedSolution,
 };
+pub(crate) use ionosphere::{ionosphere_for, Prepared, SppIonosphere};
+pub use ionosphere::{AppliedIonosphere, BroadcastIonosphere};
 pub(crate) use nequick_memo::KeepDelays;
 pub use nequick_source::NequickGArithmeticSource;
 pub use source::{
@@ -480,6 +482,9 @@ pub struct ReceiverSolution {
     /// bounds unclamped, and `RankDeficient` is routed through [`SppError::Singular`]
     /// instead of returning a solution.
     pub geometry_quality: GeometryQuality,
+    /// The ionosphere model each system of `used_sats` was corrected with, in the order
+    /// of `used_sats`. Empty where [`SolutionMetadata::ionosphere_applied`] is `false`.
+    pub ionosphere_models: Vec<(GnssSystem, AppliedIonosphere)>,
     /// Iteration / convergence / model metadata.
     pub metadata: SolutionMetadata,
     pub(crate) estpos_diagnostics: Option<EstposDiagnostics>,
@@ -634,10 +639,13 @@ impl ReceiverSolution {
     }
 }
 
-/// Which correction terms a solve applies, building up incrementally.
+/// Which correction terms a solve applies, building up incrementally. The default
+/// applies both; a solve without them states [`Corrections::NONE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Corrections {
-    /// Apply the Klobuchar L1 ionosphere delay.
+    /// Apply the ionosphere delay of the broadcast coefficients or of
+    /// [`SolveInputs::sbas_iono`]. The ionosphere-free code has none: a solve of
+    /// [`PseudorangeCode::IonosphereFree`] with it is refused.
     pub ionosphere: bool,
     /// Apply the troposphere delay of [`SolveInputs::troposphere_model`].
     pub troposphere: bool,
@@ -661,14 +669,44 @@ impl Corrections {
     };
 }
 
+impl Default for Corrections {
+    /// [`Self::IONO_TROPO`].
+    fn default() -> Self {
+        Self::IONO_TROPO
+    }
+}
+
 /// Broadcast Klobuchar coefficients for the ionosphere term.
-/// A zero coefficient norm selects RTKLIB's 2004-01-01 defaults.
+///
+/// Eight zeros state no set: a solve then takes that of the navigation product.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KlobucharCoeffs {
     /// Cosine-amplitude polynomial coefficients (a0..a3).
     pub alpha: [f64; 4],
     /// Period polynomial coefficients (b0..b3).
     pub beta: [f64; 4],
+}
+
+impl KlobucharCoeffs {
+    /// No set: eight zeros, as in [`SolveInputs::default`].
+    pub const UNSTATED: Self = Self {
+        alpha: [0.0; 4],
+        beta: [0.0; 4],
+    };
+
+    /// The GPS coefficients of 2004-01-01, which RTKLIB `ionmodel` uses where it has no
+    /// set. For a solve without a navigation product they are an average ionosphere,
+    /// not that of the day: at three stations they moved the position by up to 7.2 m
+    /// from the solve with the broadcast set.
+    pub const GPS_2004_01_01: Self = Self {
+        alpha: crate::ionex::GPS_KLOBUCHAR_2004_01_01.alpha,
+        beta: crate::ionex::GPS_KLOBUCHAR_2004_01_01.beta,
+    };
+
+    /// Whether this is no set: eight zeros, or values whose squares are all zero.
+    pub(crate) fn is_unstated(&self) -> bool {
+        crate::ionex::is_zero_klobuchar(&self.alpha, &self.beta)
+    }
 }
 
 /// Surface meteorology for the troposphere term. [`SurfaceMet::default`] states none.
@@ -909,19 +947,33 @@ pub struct SolveInputs {
     pub initial_guess: [f64; 4],
     /// The correction terms to apply.
     pub corrections: Corrections,
-    /// Broadcast Klobuchar coefficients (used iff `corrections.ionosphere`).
-    /// Applied to every system except BeiDou, where
-    /// [`beidou_klobuchar`](Self::beidou_klobuchar) or the navigation product gives a
-    /// set, and Galileo with [`galileo_nequick`](Self::galileo_nequick).
+    /// The GPS broadcast Klobuchar coefficients, read where `corrections.ionosphere` is
+    /// set and [`sbas_iono`](Self::sbas_iono) is `None`.
+    ///
+    /// They correct GPS, GLONASS and SBAS satellites, and those of a system without
+    /// coefficients of its own: BeiDou without
+    /// [`beidou_klobuchar`](Self::beidou_klobuchar), Galileo without
+    /// [`galileo_nequick`](Self::galileo_nequick), and QZSS and NavIC outside the area
+    /// their set is for ([`BroadcastIonosphere`]).
+    /// [`ReceiverSolution::ionosphere_models`] states which each system took.
+    ///
+    /// [`KlobucharCoeffs::UNSTATED`], eight zeros, takes the set the navigation product
+    /// states for the receive epoch
+    /// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]). Where there is none
+    /// and an observed satellite can need it, the solve is refused with
+    /// [`SppError::InvalidInput`] for `klobuchar`, kind [`SppInputErrorKind::Missing`].
+    /// [`KlobucharCoeffs::GPS_2004_01_01`] is a set to state then.
     pub klobuchar: KlobucharCoeffs,
     /// Optional BeiDou-specific Klobuchar coefficients (the broadcast `BDSA`/
     /// `BDSB` set). When present, BeiDou satellites use these instead of
-    /// [`klobuchar`](Self::klobuchar); both feed the same model, frequency-scaled
-    /// to B1I. With `None`, a solve over a broadcast product, corrected by SBAS or SSR
-    /// or not, uses the set that product states for the receive epoch
-    /// ([`EphemerisSource::beidou_klobuchar_at_gpst_j2000_s`]); without one there, it
-    /// falls back to `klobuchar` for BeiDou too. To use the GPS coefficients for BeiDou
-    /// over such a product, as RTKLIB `ionocorr` does, state them here.
+    /// [`klobuchar`](Self::klobuchar). They feed the same model, and the delay is that
+    /// on B1I (BDS-SIS-ICD-B1I-3.0, 5.2.4.7); it is scaled from there to the carrier
+    /// of the code, where the delay of `klobuchar` is scaled from L1.
+    ///
+    /// With `None` or eight zeros, a solve over a broadcast product, corrected by SBAS or
+    /// SSR or not, uses the set that product states for the receive epoch
+    /// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]); without one there, it
+    /// falls back to `klobuchar` for BeiDou too.
     pub beidou_klobuchar: Option<KlobucharCoeffs>,
     /// Optional Galileo NeQuick-G coefficients (the broadcast `GAL`
     /// `ai0`/`ai1`/`ai2` set). With ionosphere correction enabled, a supplied
@@ -936,10 +988,15 @@ pub struct SolveInputs {
     /// ([`EphemerisSource::nequick_g_arithmetic`]). The ray uses the month
     /// and UT hour of the GPS
     /// receive epoch carried to UTC as RTKLIB `gpst2utc` carries it.
-    /// `None`, which RINEX and RTCM assembly supply unless
-    /// [`GalileoIonosphereModel::NequickG`] is selected,
-    /// gives Galileo satellites the GPS Klobuchar delay when no SBAS grid is
-    /// supplied, as RTKLIB `ionocorr` does for every system with `IONOOPT_BRDC`.
+    ///
+    /// `None` takes the coefficients the navigation product states for the receive epoch
+    /// ([`EphemerisSource::broadcast_ionosphere_at_gpst_j2000_s`]), and without any there
+    /// [`klobuchar`](Self::klobuchar). [`GalileoNequickCoeffs::USE_GPS_KLOBUCHAR`] states
+    /// `klobuchar` for Galileo whatever the product has, as RTKLIB `ionocorr` takes it for
+    /// every system with `IONOOPT_BRDC`.
+    ///
+    /// The integration takes most of the time of a solve that evaluates it: about 4 ms
+    /// for one epoch with 7 Galileo satellites, against 0.1 ms with the Klobuchar model.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
     /// Optional augmentation ionosphere grid.
     ///
@@ -1082,11 +1139,8 @@ impl Default for SolveInputs {
             t_rx_second_of_day_s: 0.0,
             day_of_year: 1.0,
             initial_guess: [0.0; 4],
-            corrections: Corrections::NONE,
-            klobuchar: KlobucharCoeffs {
-                alpha: [0.0; 4],
-                beta: [0.0; 4],
-            },
+            corrections: Corrections::default(),
+            klobuchar: KlobucharCoeffs::UNSTATED,
             beidou_klobuchar: None,
             galileo_nequick: None,
             sbas_iono: None,
@@ -1449,18 +1503,6 @@ pub(crate) struct SatModel {
     pub clock_epoch_j2000_s: f64,
 }
 
-/// The broadcast ionosphere correction a satellite's system uses.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum SppIonosphere<'a> {
-    /// GPS/BeiDou Klobuchar alpha/beta model.
-    Klobuchar(KlobucharCoeffs),
-    /// NeQuick-G group delay from the Galileo effective-ionisation
-    /// coefficients.
-    NequickG(GalileoNequickCoeffs),
-    /// Augmentation grid delay model.
-    SbasGrid(&'a SbasIonoGrid),
-}
-
 /// The broadcast ionosphere model selected for Galileo pseudoranges during
 /// single-point epoch assembly. A supplied [`SolveInputs::sbas_iono`] grid takes
 /// precedence when ionosphere correction is enabled.
@@ -1469,8 +1511,7 @@ pub(crate) enum SppIonosphere<'a> {
 pub enum GalileoIonosphereModel {
     /// The GPS broadcast Klobuchar delay, as RTKLIB `ionocorr` applies it to every
     /// system with `IONOOPT_BRDC`. The assembled [`SolveInputs::galileo_nequick`] is
-    /// `None`.
-    #[default]
+    /// [`GalileoNequickCoeffs::USE_GPS_KLOBUCHAR`].
     GpsKlobuchar,
     /// The NeQuick-G slant TEC converted to group delay in metres by
     /// [`nequick_g_delay_m`](crate::ionex::nequick_g_delay_m) using Galileo Issue 1.2,
@@ -1491,6 +1532,10 @@ pub enum GalileoIonosphereModel {
     /// those of [`Self::NequickG`] and do not carry the arithmetic: to solve them
     /// apart from the assembly, wrap the source in a [`NequickGArithmeticSource`].
     NequickGFast,
+    /// [`Self::NequickG`] in an epoch with `GAL` coefficients of the navigation product
+    /// in effect, and the GPS Klobuchar delay in one without.
+    #[default]
+    Broadcast,
 }
 
 impl GalileoIonosphereModel {
@@ -1498,76 +1543,9 @@ impl GalileoIonosphereModel {
     pub(crate) const fn nequick_g_arithmetic(self) -> Option<NequickGArithmetic> {
         match self {
             Self::NequickGFast => Some(NequickGArithmetic::Fast),
-            Self::GpsKlobuchar | Self::NequickG => None,
+            Self::Broadcast | Self::GpsKlobuchar | Self::NequickG => None,
         }
     }
-}
-
-/// A supplied SBAS grid takes precedence when ionosphere correction is enabled.
-/// For broadcast corrections, Galileo takes the NeQuick-G group delay when
-/// `galileo_nequick` (`GAL`) is present, and BeiDou uses the `beidou_klobuchar`
-/// (`BDSA`/`BDSB`) set of the inputs, or without one the set the navigation product
-/// states for the receive epoch, which [`with_product_beidou_set`] puts in the inputs
-/// once for a solve. Other cases use GPS Klobuchar.
-pub(crate) fn ionosphere_for<'a>(system: GnssSystem, inputs: &'a SolveInputs) -> SppIonosphere<'a> {
-    if let Some(grid) = inputs
-        .sbas_iono
-        .as_ref()
-        .filter(|_| inputs.corrections.ionosphere)
-    {
-        return SppIonosphere::SbasGrid(grid);
-    }
-    match (system, inputs.galileo_nequick, inputs.beidou_klobuchar) {
-        (GnssSystem::Galileo, Some(gal), _) => SppIonosphere::NequickG(gal),
-        (GnssSystem::BeiDou, _, Some(bds)) => SppIonosphere::Klobuchar(bds),
-        _ => SppIonosphere::Klobuchar(inputs.klobuchar),
-    }
-}
-
-/// The BeiDou Klobuchar set a solve takes from the navigation product of `eph`: the one
-/// it states for the receive epoch in GPS time. `None` where the inputs state a set, or
-/// where the solve reads none: without the ionosphere correction, under an SBAS grid and
-/// without BeiDou observations.
-fn product_beidou_set(eph: &dyn EphemerisSource, inputs: &SolveInputs) -> Option<KlobucharCoeffs> {
-    if inputs.beidou_klobuchar.is_some()
-        || !inputs.corrections.ionosphere
-        || inputs.sbas_iono.is_some()
-        || !inputs
-            .observations
-            .iter()
-            .any(|observation| observation.satellite_id.system == GnssSystem::BeiDou)
-    {
-        return None;
-    }
-    let t_gpst_j2000_s = match eph.query_time_scale() {
-        None | Some(crate::astro::time::TimeScale::Gpst) => inputs.t_rx_j2000_s,
-        Some(_) => receive_epoch_gps_epoch(None, inputs.t_rx_j2000_s, inputs.t_rx_second_of_day_s)
-            .map_or(inputs.t_rx_j2000_s, |epoch| {
-                let (whole_s, fraction_s) = epoch.parts();
-                whole_s as f64 + fraction_s
-            }),
-    };
-    eph.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
-}
-
-/// `inputs` with `set` as their BeiDou Klobuchar set, or as they are without one.
-fn with_beidou_set(inputs: &SolveInputs, set: Option<KlobucharCoeffs>) -> Cow<'_, SolveInputs> {
-    match set {
-        Some(set) => Cow::Owned(SolveInputs {
-            beidou_klobuchar: Some(set),
-            ..inputs.clone()
-        }),
-        None => Cow::Borrowed(inputs),
-    }
-}
-
-/// `inputs` with the BeiDou Klobuchar set of the product where they state none
-/// ([`product_beidou_set`]). A solve from one start looks the set up here once.
-pub(crate) fn with_product_beidou_set<'a>(
-    eph: &dyn EphemerisSource,
-    inputs: &'a SolveInputs,
-) -> Cow<'a, SolveInputs> {
-    with_beidou_set(inputs, product_beidou_set(eph, inputs))
 }
 
 /// Per-epoch inputs shared by every satellite's [`sat_model`] evaluation in a
@@ -2350,22 +2328,32 @@ fn sat_model_checked_with_memos(
     // the same way itself.
     let ionosphere_gated = match ionosphere {
         SppIonosphere::SbasGrid(_) => g.geodetic.height_m < -100.0 || g.el_rad <= 0.0,
-        SppIonosphere::Klobuchar(_) | SppIonosphere::NequickG(_) => {
-            g.geodetic.height_m < -1.0e3 || g.el_rad <= 0.0
-        }
+        _ => g.geodetic.height_m < -1.0e3 || g.el_rad <= 0.0,
     };
-    // The L1 delay of a broadcast Klobuchar correction, which its variance is formed
-    // from before both are carried to the satellite's carrier.
-    let mut klobuchar_l1_m = None;
+    // The delay of a broadcast Klobuchar set on the carrier the set is for, with that
+    // carrier. The variance is formed from it before both are carried to the
+    // satellite's carrier.
+    let mut klobuchar_reference = None;
     if env.corrections.ionosphere && !ionosphere_gated {
         // The GLONASS per-satellite carrier makes the Klobuchar delay scale by
-        // `(f_L1 / f_k)^2` inside the kernel, exactly as RTKLIB-demo5 does.
+        // `(f_L1 / f_k)^2`, exactly as RTKLIB-demo5 does.
         iono_m = match ionosphere {
+            SppIonosphere::NequickG(coeffs) => {
+                nequick_g_slant_delay_m(env, &coeffs, frame, g.geodetic, sat_rot, freq_hz)
+                    .ok_or(SatModelGap::Other)?
+            }
+            SppIonosphere::SbasGrid(grid) => grid
+                .slant_delay_m(g.geodetic, g.el_rad, g.az_rad, freq_hz)
+                .ok_or(SatModelGap::Other)?,
             // RTKLIB `ionmodel` at the receiver's geodetic position and the radian
-            // look angles, at the GPS seconds of week of the receive epoch, on L1,
-            // carried to the carrier by `(f_L1 / f)²` as `rescode` carries it.
-            SppIonosphere::Klobuchar(klobuchar) => {
-                let l1_m = klobuchar_unchecked(
+            // look angles, at the GPS seconds of week of the receive epoch, on the
+            // carrier the set is for, carried to the satellite's by `(f_set / f)²`, as
+            // `rescode` carries it from L1.
+            _ => {
+                let (klobuchar, reference_hz) = ionosphere
+                    .klobuchar_at(g.geodetic)
+                    .ok_or(SatModelGap::Other)?;
+                let reference_m = klobuchar_unchecked(
                     &KlobucharParams {
                         alpha: klobuchar.alpha,
                         beta: klobuchar.beta,
@@ -2376,17 +2364,10 @@ fn sat_model_checked_with_memos(
                     receive_gps_time_of_week_s(env),
                     F_L1_HZ,
                 );
-                klobuchar_l1_m = Some(l1_m);
-                let ratio = F_L1_HZ / freq_hz;
-                l1_m * (ratio * ratio)
+                klobuchar_reference = Some((reference_m, reference_hz));
+                let ratio = reference_hz / freq_hz;
+                reference_m * (ratio * ratio)
             }
-            SppIonosphere::NequickG(coeffs) => {
-                nequick_g_slant_delay_m(env, &coeffs, frame, g.geodetic, sat_rot, freq_hz)
-                    .ok_or(SatModelGap::Other)?
-            }
-            SppIonosphere::SbasGrid(grid) => grid
-                .slant_delay_m(g.geodetic, g.el_rad, g.az_rad, freq_hz)
-                .ok_or(SatModelGap::Other)?,
         };
     }
     if env.corrections.troposphere {
@@ -2410,7 +2391,7 @@ fn sat_model_checked_with_memos(
         env,
         ionosphere,
         ionosphere_gated,
-        klobuchar_l1_m.unwrap_or(iono_m),
+        klobuchar_reference.unwrap_or((iono_m, freq_hz)),
         &g,
         freq_hz,
     )
@@ -2465,9 +2446,10 @@ fn sat_model_checked_with_memos(
 /// `ionocorr` states it and `rescode` scales it to the satellite's carrier `freq_hz`:
 ///
 /// - the broadcast Klobuchar correction: the square of
-///   [`BROADCAST_IONOSPHERE_ERROR_FACTOR`] times its L1 delay `iono_m`, times
-///   `((f_L1 / f)²)²`, `0` where the model gives no delay (a receiver more than 1 km
-///   below the ellipsoid, a satellite at or below its horizon);
+///   [`BROADCAST_IONOSPHERE_ERROR_FACTOR`] times its delay `iono_m` on the carrier
+///   `reference_hz` of its set, times `((f_set / f)²)²`, `0` where the model gives no
+///   delay (a receiver more than 1 km below the ellipsoid, a satellite at or below its
+///   horizon);
 /// - the NeQuick-G correction: the square of [`BROADCAST_IONOSPHERE_ERROR_FACTOR`]
 ///   times its delay `iono_m` on the carrier, `0` where it gives none;
 /// - the correction applied from an augmentation grid: the grid's slant variance
@@ -2483,7 +2465,7 @@ fn ionosphere_variance_m2(
     env: &SatModelEnv,
     ionosphere: SppIonosphere<'_>,
     gated: bool,
-    iono_m: f64,
+    (iono_m, reference_hz): (f64, f64),
     geometry: &AzEl,
     freq_hz: f64,
 ) -> Option<f64> {
@@ -2492,12 +2474,6 @@ fn ionosphere_variance_m2(
             return Some(0.0);
         }
         return match ionosphere {
-            SppIonosphere::Klobuchar(_) => {
-                let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
-                let ratio = F_L1_HZ / freq_hz;
-                let ratio_squared = ratio * ratio;
-                Some(std_m * std_m * (ratio_squared * ratio_squared))
-            }
             SppIonosphere::NequickG(_) => {
                 let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
                 Some(std_m * std_m)
@@ -2509,6 +2485,12 @@ fn ionosphere_variance_m2(
                 freq_hz,
                 env.t_rx_j2000_s,
             ),
+            _ => {
+                let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
+                let ratio = reference_hz / freq_hz;
+                let ratio_squared = ratio * ratio;
+                Some(std_m * std_m * (ratio_squared * ratio_squared))
+            }
         };
     }
     Some(match env.pseudorange_code {
@@ -2633,7 +2615,7 @@ pub(crate) const fn clock_system(system: GnssSystem, qzss_clock: QzssClock) -> G
 /// configured code.
 pub(crate) fn select_at(
     eph: &dyn EphemerisSource,
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     rx_ecef_m: [f64; 3],
@@ -2644,7 +2626,7 @@ pub(crate) fn select_at(
 
 fn select_at_with_epoch(
     eph: &dyn EphemerisSource,
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     rx_ecef_m: [f64; 3],
@@ -2666,7 +2648,7 @@ fn select_at_with_epoch(
 #[allow(clippy::too_many_arguments)]
 fn select_at_with_query_memo(
     eph: &dyn EphemerisSource,
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     rx_ecef_m: [f64; 3],
@@ -2865,7 +2847,7 @@ pub(crate) fn residual_unweighted(
     used: &[GnssSatelliteId],
     obs_by_id: &[(GnssSatelliteId, f64)],
     x: &[f64],
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
 ) -> Result<Vec<f64>, GnssSatelliteId> {
     residual_unweighted_placed(eph, used, obs_by_id, x, inputs, model, None, None)
@@ -2893,7 +2875,7 @@ pub(crate) fn residual_unweighted_placed(
     used: &[GnssSatelliteId],
     obs_by_id: &[(GnssSatelliteId, f64)],
     x: &[f64],
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
@@ -2917,7 +2899,7 @@ fn residual_unweighted_placed_with_query_memo(
     used: &[GnssSatelliteId],
     obs_by_id: &[(GnssSatelliteId, f64)],
     x: &[f64],
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
@@ -3199,7 +3181,8 @@ pub(crate) fn solve_trust_region(
 /// use std::cell::Cell;
 /// use sidereon_core::astro::time::{ExactEpoch, ExactEpochQuery, Validated};
 /// use sidereon_core::positioning::{
-///     solve_with_exact_epoch, EphemerisSource, ExactSolveInputs, Observation, SolveInputs, SppError,
+///     solve_with_exact_epoch, Corrections, EphemerisSource, ExactSolveInputs, Observation,
+///     SolveInputs, SppError,
 /// };
 /// use sidereon_core::{Error, GnssSatelliteId};
 ///
@@ -3225,6 +3208,7 @@ pub(crate) fn solve_trust_region(
 ///             pseudorange_m: 20_000_000.0,
 ///         }],
 ///         initial_guess: [6_378_137.0, 0.0, 0.0, 0.0],
+///         corrections: Corrections::NONE,
 ///         ..SolveInputs::default()
 ///     };
 ///     let source = Source::default();
@@ -3879,7 +3863,7 @@ impl IterateState {
 /// when `rescode` returns fewer rows than unknowns.
 fn select_at_state(
     eph: &dyn EphemerisSource,
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     state: &IterateState,
@@ -4252,7 +4236,7 @@ pub(crate) enum PassEnd {
 /// ephemeris.
 pub(crate) fn lost_grid_coverage(
     env: &SatModelEnv,
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     sat: GnssSatelliteId,
     rx_ecef_m: [f64; 3],
     b_m: f64,
@@ -4301,7 +4285,7 @@ pub(crate) fn model_env<'a>(
 #[allow(clippy::too_many_arguments)]
 fn solve_selected(
     eph: &dyn EphemerisSource,
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     linear_solve: SppTrustRegion,
@@ -4492,7 +4476,7 @@ type UsedGeometry = (Vec<LineOfSight>, Vec<f64>);
 /// of sight has left the augmentation grid there.
 fn evaluate_used(
     eph: &dyn EphemerisSource,
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     model: SppModelRecipe,
     placement: Option<&BTreeMap<GnssSatelliteId, f64>>,
     used: &[GnssSatelliteId],
@@ -4718,7 +4702,7 @@ fn solve_tracked(
     mut receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
     reject_duplicate_observations(inputs)?;
-    let inputs = &*with_product_beidou_set(eph, inputs);
+    let inputs = &Prepared::new(eph, inputs)?;
     let placement = placement_options.map(|options| options.pseudoranges_m);
     let beidou_if_bias_corrected =
         placement_options.is_some_and(|options| options.beidou_if_bias_corrected);
@@ -5197,7 +5181,7 @@ fn solve_tracked(
 /// where the estimator formed it, and `(H^T W H)^-1` of the reported set otherwise.
 #[allow(clippy::too_many_arguments)]
 fn assemble_solution(
-    inputs: &SolveInputs,
+    inputs: &Prepared<'_>,
     with_geodetic: bool,
     model: SppModelRecipe,
     final_set: FinalSet,
@@ -5321,6 +5305,15 @@ fn assemble_solution(
         GeometryQualityThresholds::default(),
     );
 
+    let mut ionosphere_models: Vec<(GnssSystem, AppliedIonosphere)> = Vec::new();
+    if inputs.corrections.ionosphere {
+        for system in final_set.used.iter().map(|sat| sat.system) {
+            if !ionosphere_models.iter().any(|&(held, _)| held == system) {
+                ionosphere_models.push((system, ionosphere_for(system, inputs).applied_at(geo)));
+            }
+        }
+    }
+
     Ok(ReceiverSolution {
         position,
         geodetic,
@@ -5338,6 +5331,7 @@ fn assemble_solution(
         rejected_sats: final_set.rejected,
         extrapolated_sats: Vec::new(),
         geometry_quality,
+        ionosphere_models,
         metadata: SolutionMetadata {
             iterations,
             converged,
@@ -5712,8 +5706,8 @@ pub(crate) struct EstposEpoch<'a> {
     gps_time_of_week_s: f64,
     sbas_epoch_s: f64,
     precise_env_epoch: Option<RtklibEpoch>,
-    /// The BeiDou Klobuchar set the solves of the epoch take from the product.
-    beidou_klobuchar: Option<KlobucharCoeffs>,
+    /// The ionosphere sets the solves of the epoch take from the product.
+    ionosphere: BroadcastIonosphere,
     ut1_departure: Option<crate::astro::time::DegradeReason>,
 }
 
@@ -5724,6 +5718,8 @@ impl<'a> EstposEpoch<'a> {
     ) -> Result<Self, SppError> {
         validate_solve_inputs(inputs)?;
         reject_duplicate_observations(inputs)?;
+        let ionosphere = ionosphere::product_sets(eph, inputs);
+        Prepared::with_sets(inputs, ionosphere)?;
         let tracked = Ut1TrackedSource::new(eph);
         let precise = eph.supports_rtklib_precise_spp();
         let (observations, gps_epoch) = estpos_observations(&tracked, inputs, None, None)?;
@@ -5750,7 +5746,7 @@ impl<'a> EstposEpoch<'a> {
             },
             sbas_epoch_s,
             precise_env_epoch,
-            beidou_klobuchar: product_beidou_set(eph, inputs),
+            ionosphere,
             ut1_departure: tracked.departure(),
         })
     }
@@ -5764,7 +5760,8 @@ impl<'a> EstposEpoch<'a> {
         with_geodetic: bool,
         seed: &mut [f64; 3],
     ) -> Result<ReceiverSolution, (SppError, bool)> {
-        let inputs = &*with_beidou_set(inputs, self.beidou_klobuchar);
+        let inputs =
+            &Prepared::with_sets(inputs, self.ionosphere).map_err(|error| (error, false))?;
         let kept: BTreeSet<_> = usable_observations(&inputs.observations)
             .map(|observation| observation.satellite_id)
             .collect();
@@ -5910,6 +5907,7 @@ fn estpos_solution(
     )?;
     if end.iterations == 1 {
         solution.metadata.ionosphere_applied = false;
+        solution.ionosphere_models.clear();
         solution.metadata.troposphere_applied = false;
     }
     solution.estpos_diagnostics = Some(EstposDiagnostics {
@@ -6279,7 +6277,17 @@ pub(crate) fn validate_solve_inputs(inputs: &SolveInputs) -> Result<(), SppError
     if let Some(klobuchar) = &inputs.beidou_klobuchar {
         validate_klobuchar(klobuchar, "beidou_klobuchar")?;
     }
-    if let Some(nequick) = &inputs.galileo_nequick {
+    if inputs.corrections.ionosphere && inputs.pseudorange_code == PseudorangeCode::IonosphereFree {
+        return Err(SppError::InvalidInput {
+            field: "corrections.ionosphere",
+            kind: SppInputErrorKind::OutOfRange,
+        });
+    }
+    if let Some(nequick) = inputs
+        .galileo_nequick
+        .as_ref()
+        .filter(|coeffs| **coeffs != GalileoNequickCoeffs::USE_GPS_KLOBUCHAR)
+    {
         validate_galileo_nequick(nequick)?;
     }
     if inputs.corrections.troposphere
@@ -6364,7 +6372,7 @@ pub(crate) mod test_support {
         rx: [f64; 3],
         clock_m: &dyn Fn(GnssSystem) -> f64,
     ) -> Vec<Observation> {
-        let inputs = &*with_product_beidou_set(eph, inputs);
+        let inputs = &Prepared::new(eph, inputs).expect("a GPS set");
         inputs
             .observations
             .iter()
@@ -6426,7 +6434,7 @@ pub(crate) mod test_support {
             .map(|&(system, clock_s)| (system, clock_s * C_M_S))
             .collect();
         let reference = clocks[0].1;
-        let inputs = &*with_product_beidou_set(eph, inputs);
+        let inputs = &Prepared::new(eph, inputs).expect("a GPS set");
         select_at(
             eph,
             inputs,
@@ -6475,6 +6483,17 @@ pub(crate) mod test_support {
         klobuchar: &KlobucharCoeffs,
     ) -> Option<SatModel> {
         let ionosphere = SppIonosphere::Klobuchar(*klobuchar);
+        self_consistent_model_with_for_test(env, sat, rx, b_m, ionosphere)
+    }
+
+    /// [`self_consistent_model_for_test`] with the ionosphere model `ionosphere`.
+    pub(crate) fn self_consistent_model_with_for_test(
+        env: &SatModelEnv,
+        sat: GnssSatelliteId,
+        rx: [f64; 3],
+        b_m: f64,
+        ionosphere: SppIonosphere,
+    ) -> Option<SatModel> {
         let mut p_meas = 22_000_000.0 + b_m;
         let mut model = sat_model(env, sat, rx, b_m, p_meas, ionosphere)?;
         for _ in 0..8 {

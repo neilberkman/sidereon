@@ -29,7 +29,6 @@
 //! assert!(matches!(result, Err(StaticSolveError::EmptyEpochs)));
 //! ```
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,11 +55,11 @@ use crate::spp::{
     clock_system, clock_systems, ionosphere_for, lost_grid_coverage, model_env,
     residual_unweighted_placed, rtklib_step_norm, sat_model_checked, select_at, solve_converged,
     validate_solve_inputs, weighted_design, weighted_normal_matrix, weighted_normal_step,
-    whitened_step, with_product_beidou_set, Corrections, EphemerisSource, GalileoNequickCoeffs,
-    IterateState, KlobucharCoeffs, Observation, PseudorangeCode, QzssClock, RejectedSat,
-    RobustConfig, SatModelGap, SolveInputs, SppError, SppInputErrorKind, SppModelRecipe,
-    SurfaceMet, TroposphereModel, Ut1TrackedSource, C_M_S, DEFAULT_WITH_GEODETIC,
-    MAX_SELECTION_PASSES, SELECTION_STEP_TOL_M,
+    whitened_step, Corrections, EphemerisSource, GalileoNequickCoeffs, IterateState,
+    KlobucharCoeffs, Observation, Prepared, PseudorangeCode, QzssClock, RejectedSat, RobustConfig,
+    SatModelGap, SolveInputs, SppError, SppInputErrorKind, SppModelRecipe, SurfaceMet,
+    TroposphereModel, Ut1TrackedSource, C_M_S, DEFAULT_WITH_GEODETIC, MAX_SELECTION_PASSES,
+    SELECTION_STEP_TOL_M,
 };
 use crate::validate;
 use trust_region_least_squares::NetlibNumerics;
@@ -103,7 +102,9 @@ pub struct StaticEpoch {
     pub clock_initial_m: f64,
     /// Correction terms applied to this epoch.
     pub corrections: Corrections,
-    /// Broadcast Klobuchar coefficients used when ionosphere correction is on.
+    /// GPS broadcast Klobuchar coefficients used when ionosphere correction is on. With
+    /// eight zeros they come from the broadcast product, as in
+    /// [`SolveInputs::klobuchar`].
     pub klobuchar: KlobucharCoeffs,
     /// Optional BeiDou-specific Klobuchar coefficients. With `None` they come from the
     /// broadcast product, as in [`SolveInputs::beidou_klobuchar`].
@@ -111,8 +112,8 @@ pub struct StaticEpoch {
     /// Optional Galileo NeQuick-G coefficients, as in [`SolveInputs::galileo_nequick`].
     /// With ionosphere correction enabled, a supplied [`sbas_iono`](Self::sbas_iono)
     /// grid takes precedence, and a Galileo satellite can be excluded if its ray
-    /// lies outside the grid's coverage. With no grid, Galileo uses NeQuick-G
-    /// when these coefficients are present and GPS Klobuchar otherwise.
+    /// lies outside the grid's coverage. With `None` they come from the broadcast
+    /// product; where it has none, Galileo takes the GPS Klobuchar delay.
     pub galileo_nequick: Option<GalileoNequickCoeffs>,
     /// Optional SBAS ionosphere grid.
     pub sbas_iono: Option<SbasIonoGrid>,
@@ -678,7 +679,6 @@ fn solve_static_with_model(
 ) -> Result<StaticSolution, StaticSolveError> {
     let _delays = crate::spp::KeepDelays::new();
     let tracked = Ut1TrackedSource::new(eph);
-    let epochs = &*with_product_beidou_sets(&tracked, epochs, options);
     let core = solve_static_starts(&tracked, epochs, None, options, model);
     ut1_refusal(&tracked)?;
     let core = core?;
@@ -736,7 +736,6 @@ fn solve_static_core_without_influence(
     options: StaticSolveOptions,
 ) -> Result<StaticSolution, StaticSolveError> {
     let tracked = Ut1TrackedSource::new(eph);
-    let epochs = &*with_product_beidou_sets(&tracked, epochs, options);
     let core = solve_static_starts(
         &tracked,
         epochs,
@@ -762,7 +761,7 @@ fn ut1_refusal(tracked: &Ut1TrackedSource<'_>) -> Result<(), StaticSolveError> {
 #[derive(Debug, Clone)]
 struct PreparedEpoch {
     input_index: usize,
-    inputs: SolveInputs,
+    inputs: Prepared<'static>,
     used: Vec<GnssSatelliteId>,
     rejected: Vec<RejectedSat>,
     systems: Vec<GnssSystem>,
@@ -972,26 +971,6 @@ fn solve_static_starts(
     })
 }
 
-/// `epochs` with the BeiDou Klobuchar set of the product where they state none
-/// ([`with_product_beidou_set`]), looked up once for each epoch of the solve, its coarse
-/// starts and its influence diagnostics. Epochs the solve refuses stay as they are.
-fn with_product_beidou_sets<'a>(
-    eph: &dyn EphemerisSource,
-    epochs: &'a [StaticEpoch],
-    options: StaticSolveOptions,
-) -> Cow<'a, [StaticEpoch]> {
-    let mut epochs = Cow::Borrowed(epochs);
-    let Ok(epoch_inputs) = validated_epoch_inputs(&epochs, options) else {
-        return epochs;
-    };
-    for (index, inputs) in epoch_inputs.iter().enumerate() {
-        if let Cow::Owned(with_set) = with_product_beidou_set(eph, inputs) {
-            epochs.to_mut()[index].beidou_klobuchar = with_set.beidou_klobuchar;
-        }
-    }
-    epochs
-}
-
 fn solve_static_core(
     eph: &dyn EphemerisSource,
     epochs: &[StaticEpoch],
@@ -1003,7 +982,7 @@ fn solve_static_core(
     if epochs.is_empty() {
         return Err(StaticSolveError::EmptyEpochs);
     }
-    let epoch_inputs = validated_epoch_inputs(epochs, options)?;
+    let epoch_inputs = validated_epoch_inputs(eph, epochs, options)?;
     if let [epoch] = epochs {
         if model == SppModelRecipe::reference()
             && eph.supports_rtklib_broadcast_spp()
@@ -1889,11 +1868,13 @@ fn static_fd_min_steps(n_params: usize) -> DVector<f64> {
     )
 }
 
-/// Each epoch's SPP inputs, validated once for every pass.
+/// Each epoch's SPP inputs, with the ionosphere sets of the navigation product where the
+/// epoch states none, validated once for every pass.
 fn validated_epoch_inputs(
+    eph: &dyn EphemerisSource,
     epochs: &[StaticEpoch],
     options: StaticSolveOptions,
-) -> Result<Vec<SolveInputs>, StaticSolveError> {
+) -> Result<Vec<Prepared<'static>>, StaticSolveError> {
     epochs
         .iter()
         .enumerate()
@@ -1906,11 +1887,12 @@ fn validated_epoch_inputs(
                 });
             }
             let inputs = solve_inputs_for_epoch(epoch, options);
-            validate_solve_inputs(&inputs).map_err(|source| StaticSolveError::EpochInput {
-                epoch_index,
-                source,
-            })?;
-            Ok(inputs)
+            validate_solve_inputs(&inputs)
+                .and_then(|()| Prepared::new(eph, &inputs).map(Prepared::into_owned))
+                .map_err(|source| StaticSolveError::EpochInput {
+                    epoch_index,
+                    source,
+                })
         })
         .collect()
 }
@@ -1920,7 +1902,7 @@ fn validated_epoch_inputs(
 fn prepare_static(
     eph: &dyn EphemerisSource,
     epochs: &[StaticEpoch],
-    epoch_inputs: &[SolveInputs],
+    epoch_inputs: &[Prepared<'static>],
     placements: Option<&[Placement]>,
     model: SppModelRecipe,
     state: &StaticState,

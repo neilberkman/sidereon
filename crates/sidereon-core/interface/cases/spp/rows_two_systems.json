@@ -2,7 +2,7 @@
   "format": 1,
   "id": "spp.rows_two_systems",
   "feature": "spp.solve_rows",
-  "title": "GPS and Galileo together have a clock for each system.",
+  "title": "GPS and Galileo satellites share a solve, with one clock for each system; Galileo takes the coefficients of the navigation file.",
   "call": "spp.solve_rows",
   "input": {
     "navigation": {
@@ -128,16 +128,16 @@
   "expect": {
     "values": {
       "position_m": [
-        "f64:414b544bf818d1e9",
-        "f64:412040dbc43b3da1",
-        "f64:4153f61d0e5a6aef"
+        "f64:414b544c23c79590",
+        "f64:412040dbe8be5bc2",
+        "f64:4153f61d1b1e3645"
       ],
-      "clock_s": "f64:3f3f84a7a57402b0",
+      "clock_s": "f64:3f3f84aaa453cb60",
       "latitude_longitude_rad": [
-        "f64:3feefe5382793a81",
-        "f64:3fc2e48a20b5380f"
+        "f64:3feefe5373d80c61",
+        "f64:3fc2e48a2cc63e90"
       ],
-      "height_m": "f64:404df33fecca0000",
+      "height_m": "f64:404e21867adc0000",
       "used_satellites": [
         "G05",
         "G07",
@@ -163,29 +163,33 @@
         "E31"
       ],
       "residuals_m": [
-        "f64:bfaa670cc0000000",
-        "f64:3fc824c2d0000000",
-        "f64:bfe69db024000000",
-        "f64:bfcd2ccf30000000",
-        "f64:bfc73886a0000000",
-        "f64:bf828e8280000000",
-        "f64:3faea12c00000000",
-        "f64:3ff086b9b2000000",
-        "f64:bfc318dbc0000000",
-        "f64:3fbcc67fa741f191",
-        "f64:3fb9c4541741f191",
-        "f64:3fe1380a5ce83e32",
-        "f64:bfb74fdf38be0e6f",
-        "f64:3fb59b977741f191",
-        "f64:bfe7544b9317c1ce"
+        "f64:3fbad18ad0000000",
+        "f64:3fcdff1fb8000000",
+        "f64:bfe8aad716000000",
+        "f64:bfcaad2418000000",
+        "f64:bfd6da1db0000000",
+        "f64:bfd10239c4000000",
+        "f64:bfcc732000000000",
+        "f64:3ff1bc3f01000000",
+        "f64:3f98a95800000000",
+        "f64:3fdfed6d02e50f98",
+        "f64:3fd1223ce6e50f98",
+        "f64:3fc1256095ca1f30",
+        "f64:bfd2a4c6f51af068",
+        "f64:3fd53a9816e50f98",
+        "f64:bfe8d91d308d7834"
       ],
-      "residual_rms_m": "f64:3fda83ce97c170d7",
-      "gdop": "f64:3ff9cd1093869f06",
-      "pdop": "f64:3ff48495a98a81da",
+      "residual_rms_m": "f64:3fde1824c3fd397c",
+      "gdop": "f64:3ff9cd108c4f9835",
+      "pdop": "f64:3ff48495a4e4bb2d",
       "converged": true,
       "ionosphere_applied": true,
       "troposphere_applied": true,
-      "redundancy": 10
+      "redundancy": 10,
+      "ionosphere_models": {
+        "G": "gps_klobuchar",
+        "E": "nequick_g"
+      }
     }
   }
 }

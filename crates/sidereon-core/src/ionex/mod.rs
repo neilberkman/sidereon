@@ -444,7 +444,7 @@ impl core::fmt::Display for IonexNodeGap {
     }
 }
 
-pub(crate) use klobuchar::{is_zero_klobuchar, klobuchar_unchecked};
+pub(crate) use klobuchar::{is_zero_klobuchar, klobuchar_unchecked, GPS_KLOBUCHAR_2004_01_01};
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) use klobuchar::{klobuchar_coefficients, klobuchar_l1_components};
 pub(crate) use slant::pierce_point;
@@ -1035,6 +1035,21 @@ pub struct GalileoNequickCoeffs {
     pub ai1: f64,
     /// Quadratic MODIP coefficient.
     pub ai2: f64,
+}
+
+impl GalileoNequickCoeffs {
+    /// States that a solve corrects Galileo with the GPS Klobuchar set in place of the
+    /// `GAL` coefficients of the navigation product, as RTKLIB `ionocorr` does, for
+    /// [`SolveInputs::galileo_nequick`](crate::positioning::SolveInputs::galileo_nequick)
+    /// and [`StaticEpoch::galileo_nequick`](crate::static_positioning::StaticEpoch::galileo_nequick).
+    ///
+    /// It is no set of coefficients (`ai0` is infinite), and the NeQuick-G functions
+    /// refuse it.
+    pub const USE_GPS_KLOBUCHAR: Self = Self {
+        ai0: f64::INFINITY,
+        ai1: 0.0,
+        ai2: 0.0,
+    };
 }
 
 /// Native inputs for the Galileo coefficient-driven ionosphere correction.

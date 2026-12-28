@@ -17,16 +17,16 @@
   "expect": {
     "values": {
       "position_m": [
-        "f64:414b544c0968f01c",
-        "f64:412040db93356e74",
-        "f64:4153f61cfac75457"
+        "f64:414b544c2430a90f",
+        "f64:412040dbb4724eb8",
+        "f64:4153f61d04f5c36f"
       ],
-      "clock_s": "f64:3f3f84a6055c69cf",
+      "clock_s": "f64:3f3f84a8217b0265",
       "latitude_longitude_rad": [
-        "f64:3feefe536b96bb29",
-        "f64:3fc2e489dcc0c7a2"
+        "f64:3feefe536428a09f",
+        "f64:3fc2e489f0958f77"
       ],
-      "height_m": "f64:404ddbab20260000",
+      "height_m": "f64:404dfc259b4e0000",
       "used_satellites": [
         "G05",
         "G07",
@@ -71,45 +71,51 @@
         "C34"
       ],
       "residuals_m": [
-        "f64:3f9fb58180000000",
-        "f64:3f9fc26500000000",
-        "f64:bfe5bd117a000000",
-        "f64:bfc7c47d28000000",
-        "f64:bfb3bda050000000",
-        "f64:bfba7dce40000000",
-        "f64:bfc2f12c98000000",
-        "f64:3ff42838e5000000",
-        "f64:bfc8a06ad0000000",
-        "f64:bffe6a67a0b2b288",
-        "f64:bfddead692caca20",
-        "f64:3fe91ffc489a9af0",
-        "f64:3ffc5efb494d4d78",
-        "f64:3f91db2393535e00",
-        "f64:3fe6db9ba49a9af0",
-        "f64:bf9bd35e2caca200",
-        "f64:bfe4321d87656510",
-        "f64:bfba85b03e5919b5",
-        "f64:3fc3b20b70d37326",
-        "f64:3fdfedb25c69b993",
-        "f64:bfb81050ae5919b5",
-        "f64:3fb4c8dab1a6e64b",
-        "f64:bfe1e0ada9cb2337",
-        "f64:bfda1e82633321d0",
-        "f64:3fd7ccb1bcccde30",
-        "f64:bfa7cf3919990e80",
-        "f64:3f6eeade666f1800",
-        "f64:3fb52277f33378c0",
-        "f64:3fafb4e14666f180",
-        "f64:bfe58c07939990e8",
-        "f64:3fd8b8bb70ccde30"
+        "f64:3fbf4bc610000000",
+        "f64:3fb4d23a70000000",
+        "f64:bfe6dfd946000000",
+        "f64:bfc77799d8000000",
+        "f64:bfcaef2128000000",
+        "f64:bfd11e33c8000000",
+        "f64:bfd3bb97ac000000",
+        "f64:3ff4ac3301000000",
+        "f64:bfb2c2b340000000",
+        "f64:bffc5a1a02e7e658",
+        "f64:bfe1b18469cfccb0",
+        "f64:3febd1889a303350",
+        "f64:3ffa954b7c1819a8",
+        "f64:3fb1db7621819a80",
+        "f64:3feaf0866a303350",
+        "f64:bfc5ee7adf3f32c0",
+        "f64:bfe896eb9bcfccb0",
+        "f64:3fd8af13ab9f99d8",
+        "f64:3fd72694639f99d8",
+        "f64:3fa9a3e1dcfccec0",
+        "f64:bfd5ba7ca8606628",
+        "f64:3fd8f4c0cf9f99d8",
+        "f64:bfe5a2e81c303314",
+        "f64:bfdd33283e612c94",
+        "f64:3fd0c04c399ed36c",
+        "f64:bfb0628b3984b250",
+        "f64:bfb6526f0984b250",
+        "f64:3fc50594833da6d8",
+        "f64:3facb966ecf69b60",
+        "f64:bfe47b526f30964a",
+        "f64:3fdec108b99ed36c"
       ],
-      "residual_rms_m": "f64:3fe411e6d289c0a0",
-      "gdop": "f64:3ff75873a7e914c6",
-      "pdop": "f64:3fed12a92a932712",
+      "residual_rms_m": "f64:3fe47dfe8111ccf7",
+      "gdop": "f64:3ff75873a3a8fdee",
+      "pdop": "f64:3fed12a9262b8a82",
       "converged": true,
       "ionosphere_applied": true,
       "troposphere_applied": true,
-      "redundancy": 24
+      "redundancy": 24,
+      "ionosphere_models": {
+        "G": "gps_klobuchar",
+        "R": "gps_klobuchar",
+        "E": "nequick_g",
+        "C": "gps_klobuchar"
+      }
     }
   }
 }

@@ -233,6 +233,8 @@ spp.assembled_weather_robust	troposphere_applied	is	true	what the options state
 spp.rinex_defaults	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_defaults	ionosphere_applied	is	true	what the options state
 spp.rinex_defaults	troposphere_applied	is	true	what the options state
+spp.rinex_defaults	ionosphere_models	is	{"C": "gps_klobuchar", "E": "nequick_g", "G": "gps_klobuchar", "R": "gps_klobuchar"}	the file has GPSA, GPSB and GAL, and no BDSA and BDSB
+spp.rinex_galileo_gps_klobuchar	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_galileo_nequick	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_ionosphere_off	position_m	within 30	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rinex_ionosphere_off	ionosphere_applied	is	false	what the options state
@@ -256,9 +258,15 @@ spp.rows_beidou_gps_coefficients	position_m	within 25	[3582105.291, 532589.7313,
 spp.rows_beidou_gps_coefficients	ionosphere_applied	is	true	what the options state
 spp.rows_beidou_own_coefficients	position_m	within 25	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_beidou_own_coefficients	ionosphere_applied	is	true	what the options state
-spp.rows_beidou_set_of_product	position_m	is	["f64:414b544a3a1daafa", "f64:412040db08a78a5f", "f64:4153f61b4f93e56d"]	the bits of the solve that states the same set, spp.rows_beidou_own_coefficients
-spp.rows_beidou_stated_over_product	position_m	is	["f64:414b544bf8e6e318", "f64:412040db7020802f", "f64:4153f61cbe28091e"]	the bits of the solve with the GPS set, spp.rows_beidou_gps_coefficients
+spp.rows_beidou_set_of_product	position_m	is	["f64:414b544a4551c1bf", "f64:412040db0cea1d71", "f64:4153f61b58cb3b47"]	the bits of the solve that states the same set, spp.rows_beidou_own_coefficients
+spp.rows_beidou_stated_over_product	position_m	within 0.2	[3582103.94455, 532589.719, 5232754.97119]	spp.rows_beidou_gps_coefficients, which scales the same set from L1: 1.8 % of the delay. The set of the file is 5 m away
+spp.rows_defaults	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_defaults	ionosphere_applied	is	true	on by default
+spp.rows_defaults	troposphere_applied	is	true	on by default
+spp.rows_defaults	ionosphere_models	is	{"E": "nequick_g", "G": "gps_klobuchar"}	the file has GPSA, GPSB and GAL
 spp.rows_from_earth_center	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_galileo_gps_coefficients	position_m	within 6	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
+spp.rows_galileo_gps_coefficients	ionosphere_models	is	{"E": "gps_klobuchar", "G": "gps_klobuchar"}	what the options state
 spp.rows_galileo_nequick	position_m	within 15	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_gps	position_m	within 8	[3582105.291, 532589.7313, 5232754.8054]	the APPROX POSITION XYZ of the observation file
 spp.rows_gps	ionosphere_applied	is	true	what the options state

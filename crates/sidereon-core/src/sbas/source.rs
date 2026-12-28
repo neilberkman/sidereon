@@ -1143,6 +1143,14 @@ impl EphemerisSource for SbasCorrectedEphemeris<'_> {
             .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
+    fn broadcast_ionosphere_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> crate::spp::BroadcastIonosphere {
+        self.broadcast
+            .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
         self.broadcast.nequick_g_arithmetic()
     }
@@ -1684,6 +1692,14 @@ impl EphemerisSource for SbasCorrectedEphemerisOwned {
     ) -> Option<crate::spp::KlobucharCoeffs> {
         self.broadcast
             .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
+    fn broadcast_ionosphere_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> crate::spp::BroadcastIonosphere {
+        self.broadcast
+            .broadcast_ionosphere_at_gpst_j2000_s(t_gpst_j2000_s)
     }
 
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {

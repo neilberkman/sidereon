@@ -17,11 +17,11 @@
   "expect": {
     "values": {
       "position_m": [
-        "f64:414b544c2b9d4581",
-        "f64:412040db8d143fba",
-        "f64:4153f61d071172d6"
+        "f64:414b544c459b6937",
+        "f64:412040dbae57c33c",
+        "f64:4153f61d110a180e"
       ],
-      "clock_s": "f64:3f3f84a822148ebe",
+      "clock_s": "f64:3f3f84aa3133b722",
       "used_satellites": [
         "G05",
         "G07",

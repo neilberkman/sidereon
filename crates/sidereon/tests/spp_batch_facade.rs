@@ -15,8 +15,9 @@ use sidereon_core::dop::{Dop, PositionCovariance};
 use sidereon_core::frame::{ItrfPositionM, Wgs84Geodetic};
 use sidereon_core::geometry_quality::GeometryQuality;
 use sidereon_core::positioning::{
-    solve_with_policy, Corrections, ReceiverSolution, RejectedSat, RejectionReason, RobustConfig,
-    SolutionMetadata, SolveInputs, SolvePolicy, SolvePolicyError, SppError, SppInputErrorKind,
+    solve_with_policy, Corrections, KlobucharCoeffs, ReceiverSolution, RejectedSat,
+    RejectionReason, RobustConfig, SolutionMetadata, SolveInputs, SolvePolicy, SolvePolicyError,
+    SppError, SppInputErrorKind,
 };
 use sidereon_core::quality::SolutionValidationError;
 use sidereon_core::ssr::SsrCorrectionSize;
@@ -39,7 +40,7 @@ fn sp3() -> Sp3 {
 }
 
 /// Three ESBC epochs 20 minutes apart, assembled with each system's default
-/// signal and both atmosphere corrections.
+/// signal, both atmosphere corrections and a GPS ionosphere set, which the product lacks.
 fn good_epochs(sp3: &Sp3) -> Vec<SolveInputs> {
     let path = fixture("obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
@@ -52,7 +53,10 @@ fn good_epochs(sp3: &Sp3) -> Vec<SolveInputs> {
         .into_iter()
         .step_by(40)
         .take(3)
-        .map(|epoch| epoch.inputs)
+        .map(|epoch| SolveInputs {
+            klobuchar: KlobucharCoeffs::GPS_2004_01_01,
+            ..epoch.inputs
+        })
         .collect()
 }
 

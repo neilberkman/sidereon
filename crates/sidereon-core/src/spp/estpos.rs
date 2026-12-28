@@ -14,8 +14,8 @@
 //! whose norm, summed in reverse, is below 1e-4 m, and fails after ten.
 
 use super::{
-    clock_system, code_error_variance_m2, ionosphere_for, nequick_g_slant_delay_m, PseudorangeCode,
-    QzssClock, RejectionReason, SatModelEnv, SolveInputs, SppIonosphere, TroposphereModel,
+    clock_system, code_error_variance_m2, ionosphere_for, nequick_g_slant_delay_m, Prepared,
+    PseudorangeCode, QzssClock, RejectionReason, SatModelEnv, SppIonosphere, TroposphereModel,
     CODE_BIAS_ERROR_M, MAX_SELECTION_PASSES, RTKLIB_TROPOSPHERE_RELATIVE_HUMIDITY,
     SELECTION_STEP_TOL_M, TROPOSPHERE_MODEL_ERROR_M, UNCORRECTED_IONOSPHERE_ERROR_M,
     UNCORRECTED_TROPOSPHERE_ERROR_M,
@@ -77,7 +77,7 @@ pub(crate) enum Atmosphere<'a> {
 /// Everything `rescode` reads besides the state and the satellites.
 #[derive(Clone, Copy)]
 pub(crate) struct EstposConfig<'a> {
-    pub inputs: &'a SolveInputs,
+    pub inputs: &'a Prepared<'a>,
     /// GPS seconds of week of the receive epoch, as `time2gpst` forms them for
     /// `ionmodel`.
     pub gps_time_of_week_s: f64,
@@ -429,8 +429,8 @@ fn residual_m(
 }
 
 /// RTKLIB `ionocorr` on L1 carried to the satellite's carrier as `rescode` carries
-/// it, or the models `inputs` selects; the reason the satellite is left out where
-/// the model gives no delay or the carrier is unknown.
+/// it, or the models `inputs` selects, each from the carrier its set is for; the reason
+/// the satellite is left out where the model gives no delay or the carrier is unknown.
 fn ionosphere(
     config: &EstposConfig<'_>,
     sat: GnssSatelliteId,
@@ -444,13 +444,14 @@ fn ionosphere(
         Atmosphere::Rtklib => SppIonosphere::Klobuchar(inputs.klobuchar),
         Atmosphere::Inputs(_) => ionosphere_for(sat.system, inputs),
     };
-    let on_carrier = |delay_m: f64, variance_m2: f64| -> Result<(f64, f64), RejectionReason> {
+    let from_carrier = |reference_hz: f64, delay_m: f64, variance_m2: f64| {
         if carrier_hz == 0.0 {
             return Err(RejectionReason::IonosphereCarrierUnresolved);
         }
-        let ratio2 = square(F_L1_HZ / carrier_hz);
+        let ratio2 = square(reference_hz / carrier_hz);
         Ok((delay_m * ratio2, variance_m2 * square(ratio2)))
     };
+    let on_carrier = |delay_m, variance_m2| from_carrier(F_L1_HZ, delay_m, variance_m2);
     if !inputs.corrections.ionosphere {
         return match config.code {
             PseudorangeCode::SingleFrequency => {
@@ -460,20 +461,6 @@ fn ionosphere(
         };
     }
     match model {
-        SppIonosphere::Klobuchar(coefficients) => {
-            let delay = crate::ionex::klobuchar_unchecked(
-                &crate::ionex::KlobucharParams {
-                    alpha: coefficients.alpha,
-                    beta: coefficients.beta,
-                },
-                geo,
-                azel[0],
-                azel[1],
-                config.gps_time_of_week_s,
-                F_L1_HZ,
-            );
-            on_carrier(delay, square(delay * BROADCAST_IONOSPHERE_FACTOR))
-        }
         SppIonosphere::NequickG(coefficients) => {
             let Atmosphere::Inputs(env) = config.atmosphere else {
                 unreachable!("NeQuick-G is selected only from the inputs' models")
@@ -515,6 +502,27 @@ fn ionosphere(
                 .ok_or(RejectionReason::SbasIonoUncovered)?;
             on_carrier(0.0, 0.0)?;
             Ok((delay, variance))
+        }
+        _ => {
+            let (coefficients, reference_hz) = model
+                .klobuchar_at(geo)
+                .ok_or(RejectionReason::NoEphemeris)?;
+            let delay = crate::ionex::klobuchar_unchecked(
+                &crate::ionex::KlobucharParams {
+                    alpha: coefficients.alpha,
+                    beta: coefficients.beta,
+                },
+                geo,
+                azel[0],
+                azel[1],
+                config.gps_time_of_week_s,
+                F_L1_HZ,
+            );
+            from_carrier(
+                reference_hz,
+                delay,
+                square(delay * BROADCAST_IONOSPHERE_FACTOR),
+            )
         }
     }
 }
