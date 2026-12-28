@@ -66,8 +66,8 @@ pub struct NavHeader {
     /// out).
     pub iono: IonoCorrections,
     /// Every ionosphere coefficient row, in order, including repeated labels. The writer
-    /// writes them if they form the sets of [`Self::iono`], and otherwise rows for those
-    /// sets, so state rows with [`Self::set_iono_rows`].
+    /// writes them, and refuses rows that do not form the sets of [`Self::iono`], so state
+    /// rows with [`Self::set_iono_rows`]. Without rows it writes those of the sets.
     pub iono_rows: Vec<HeaderIonoRow>,
     /// Time system correction records, in order.
     pub time_system_corrections: Vec<TimeSystemCorrection>,

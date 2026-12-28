@@ -986,7 +986,30 @@ impl ModernBroadcastRecord {
             self.satellite_id,
             formatted.join("\n")
         );
-        Self::from_rinex(&text).map_err(|_| invalid("invalid modern broadcast fields"))?;
+        let read =
+            Self::from_rinex(&text).map_err(|_| invalid("invalid modern broadcast fields"))?;
+        for (agrees, reason) in [
+            (
+                super::held::same_instant(self.toc, read.toc),
+                "toc is not the instant of clock_epoch",
+            ),
+            (
+                self.clock.toc_sow == read.clock.toc_sow,
+                "clock.toc_sow is not the time of week of clock_epoch",
+            ),
+            (
+                self.elements.toe_sow == read.elements.toe_sow,
+                "elements.toe_sow does not read back as it is",
+            ),
+            (
+                super::held::same_instant(self.toe, read.toe),
+                "toe is not the instant elements.toe_sow states within half a week of toc",
+            ),
+        ] {
+            if !agrees {
+                return Err(invalid(reason));
+            }
+        }
         Ok(text)
     }
 }
@@ -1763,6 +1786,23 @@ mod tests {
         assert_eq!(reparsed.satellite_id, sat);
         assert_eq!(reparsed.message, ModernNavMessage::BeidouCnav1);
         assert_eq!(reparsed.issue(), Some(3));
+
+        // The frame states the instants by the clock epoch and the time of week.
+        type Set = fn(&mut ModernBroadcastRecord);
+        let cases: [(&str, Set); 4] = [
+            ("toc", |r| r.toc.week += 1),
+            ("clock.toc_sow", |r| r.clock.toc_sow = 30.0),
+            ("elements.toe_sow", |r| {
+                r.elements.toe_sow = 0.000_000_123_456_789_123
+            }),
+            ("toe", |r| r.toe.tow_s = 600.0),
+        ];
+        for (field, set) in cases {
+            let mut changed = record.clone();
+            set(&mut changed);
+            let error = changed.to_rinex().unwrap_err().to_string();
+            assert!(error.contains(field), "{field}: {error}");
+        }
 
         let navic_fields = NavicL1Fields::new();
         assert_eq!(navic_fields.iodec, None);

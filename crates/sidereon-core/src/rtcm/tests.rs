@@ -1384,6 +1384,12 @@ fn assert_broadcast_record_is_nontrivial(record: crate::rinex_nav::BroadcastReco
         (20_000_000.0..=50_000_000.0).contains(&radius),
         "broadcast radius {radius}"
     );
+    // A record from RTCM states nothing a navigation file has no place for.
+    let text = crate::rinex_nav::encode_nav(&[record]).expect("write the record");
+    assert_eq!(
+        crate::rinex_nav::parse_nav(&text).expect("read it").len(),
+        1
+    );
 }
 
 #[test]
@@ -1917,6 +1923,13 @@ fn glonass_1020_nearest_day_with_negative_gps_utc_offset() {
         (-631_771_200.5, -631_728_000.0, 244_800.0),
     ] {
         let record = decoded.to_broadcast_record(reception).unwrap();
+        {
+            use crate::rinex_nav::{NavEntry, NavFile, NavHeader, NavItem, NavVersion};
+            let file = NavFile::new(NavHeader::new(NavVersion::new(3, 5)));
+            let entry = NavEntry::new(NavItem::Glonass(record));
+            file.check_entry(&entry)
+                .expect("a 3.05 file holds the record");
+        }
         assert_eq!(record.toe_utc_j2000_s.to_bits(), toe.to_bits());
         assert_eq!(record.epoch_utc_j2000_s.to_bits(), toe.to_bits());
         assert_eq!(record.toe_gpst_j2000_s().to_bits(), (toe - 1.0).to_bits());

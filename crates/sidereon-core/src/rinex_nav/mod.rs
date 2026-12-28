@@ -39,6 +39,8 @@ pub use store::{BroadcastSelectionPolicy, BroadcastStore, NavMessagePreference};
 mod write;
 pub use write::{encode_nav, encode_nav_file, NavWriteError};
 
+mod held;
+
 mod header;
 pub use header::{HeaderIonoRow, NavHeader, TimeSystemCorrection};
 
@@ -1068,11 +1070,14 @@ pub struct GlonassParse {
 
 /// Fields of a legacy broadcast record that the orbit and clock models do not read,
 /// as the record states them. `None` for a blank field or one the source does not
-/// carry. The writer restates each one in the column it was read from.
+/// carry. The writer restates each one in the column it was read from, and refuses one
+/// that the record has no column for.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StatedNavFields {
     /// BROADCAST ORBIT-5 field 2: GPS/QZSS codes on L2, the Galileo data-source word
-    /// (see [`BroadcastRecord::galileo_data_sources`]), spare for BeiDou and NavIC.
+    /// (see [`BroadcastRecord::galileo_data_sources`]), spare for BeiDou and NavIC. In
+    /// RINEX 2 and 3 the word names the message of a Galileo record; the writer refuses one
+    /// that names another message, and forms a word where there is none.
     pub orbit5_field2: Option<f64>,
     /// BROADCAST ORBIT-5 field 4: GPS/QZSS L2 P data flag, spare elsewhere.
     pub orbit5_field4: Option<f64>,
@@ -1084,7 +1089,9 @@ pub struct StatedNavFields {
     /// stated (including a `.9999E+09` "not known" value).
     pub transmission_time_sow: Option<f64>,
     /// BROADCAST ORBIT-7 field 2: the GPS fit interval, the QZSS fit flag, the BeiDou
-    /// AODC, spare for Galileo and NavIC, as stated.
+    /// AODC, spare for Galileo and NavIC, as stated. For GPS and QZSS it spells
+    /// [`BroadcastRecord::fit_interval_s`]: the writer states it again while it reads as
+    /// that interval, and otherwise states the interval.
     pub orbit7_field2: Option<f64>,
     /// BROADCAST ORBIT-7 field 3 (spare).
     pub orbit7_field3: Option<f64>,

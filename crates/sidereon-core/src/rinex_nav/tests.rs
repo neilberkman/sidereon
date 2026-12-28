@@ -9141,3 +9141,839 @@ fn gps_minus_utc_steps_at_midnight() {
     }
     assert_eq!(gps_minus_utc_at_utc_j2000_s(midnight_s), 18.0);
 }
+
+const WRITTEN_VERSIONS: [NavVersion; 6] = [
+    NavVersion::new(3, 2),
+    NavVersion::new(3, 3),
+    NavVersion::new(3, 4),
+    NavVersion::new(3, 5),
+    NavVersion::new(4, 0),
+    NavVersion::new(4, 2),
+];
+
+fn write_and_read(entry: &NavEntry, header: &NavHeader) -> Result<NavEntry, NavWriteError> {
+    let mut file = NavFile::new(header.clone());
+    file.entries.push(entry.clone());
+    let checked = file.check_entry(entry);
+    let written = encode_nav_file(&file);
+    assert_eq!(checked, written.clone().map(|_| ()));
+    let read = parse_nav_file(&written?).expect("read the written file");
+    assert_eq!(read.entries.len(), 1);
+    Ok(read.entries[0].clone())
+}
+
+/// Asserts that a file of `version` refuses `item` and names `field`.
+#[track_caller]
+fn assert_refused(version: NavVersion, item: NavItem, field: &str) {
+    match write_and_read(&NavEntry::new(item), &NavHeader::new(version)) {
+        Err(NavWriteError::NotRepresentable { line: 0, reason }) => {
+            assert!(reason.contains(field), "{version} {field}: {reason}");
+        }
+        other => panic!("{version} {field}: {other:?}"),
+    }
+}
+
+/// One record of each system and message of the fixtures, with the version of its file.
+fn records_of_every_message() -> Vec<(NavVersion, BroadcastRecord)> {
+    let mut out: Vec<(NavVersion, BroadcastRecord)> = Vec::new();
+    for path in all_nav_fixture_paths() {
+        let file = parse_nav_file(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for record in file.keplerian_records() {
+            if !out.iter().any(|(_, held)| {
+                (held.satellite_id.system, held.message)
+                    == (record.satellite_id.system, record.message)
+            }) {
+                out.push((file.header.version, record));
+            }
+        }
+    }
+    out
+}
+
+fn one_glonass_record() -> GlonassRecord {
+    parse_glonass(&glonass_text(&r01_glonass_lines())).expect("R01")[0]
+}
+
+fn one_sbas_record() -> SbasRecord {
+    all_nav_fixture_paths()
+        .iter()
+        .find_map(|path| {
+            let text = std::fs::read_to_string(path).unwrap();
+            let found = parse_nav_file(&text).unwrap().sbas_records().next();
+            found
+        })
+        .expect("a fixture with an SBAS record")
+}
+
+/// A GLONASS record of a version without the fourth orbit line has no place for the
+/// fields of that line; from 3.05 on they read back.
+#[test]
+fn glonass_fields_without_a_place_are_refused() {
+    type Set = fn(&mut GlonassRecord);
+    let cases: [(&str, Set); 4] = [
+        ("status_flags", |r| r.status_flags = Some(179.0)),
+        ("l1_l2_group_delay_field_s", |r| {
+            r.l1_l2_group_delay_field_s = Some(3.725290298462e-9)
+        }),
+        ("urai", |r| r.urai = Some(2.0)),
+        ("health_flags", |r| r.health_flags = Some(6.0)),
+    ];
+    for (field, set) in cases {
+        let mut record = one_glonass_record();
+        set(&mut record);
+        for version in WRITTEN_VERSIONS {
+            if version < NavVersion::new(3, 5) {
+                assert_refused(version, NavItem::Glonass(record), field);
+            } else {
+                let read = write_and_read(
+                    &NavEntry::new(NavItem::Glonass(record)),
+                    &NavHeader::new(version),
+                );
+                assert_eq!(read.expect("write").item, NavItem::Glonass(record));
+            }
+        }
+    }
+    // Without them every version holds the record.
+    for version in WRITTEN_VERSIONS {
+        let item = NavItem::Glonass(one_glonass_record());
+        let read = write_and_read(&NavEntry::new(item.clone()), &NavHeader::new(version));
+        assert_eq!(read.expect("write").item, item);
+    }
+}
+
+#[test]
+fn glonass_and_sbas_values_that_change_are_refused() {
+    type Set = fn(&mut GlonassRecord);
+    let cases: [(&str, Set); 9] = [
+        ("epoch_utc_j2000_s", |r| r.epoch_utc_j2000_s += 0.5),
+        ("toe_utc_j2000_s", |r| r.toe_utc_j2000_s += 900.0),
+        ("freq_channel", |r| {
+            r.freq_channel = 200;
+            r.stated_freq_channel = 200;
+        }),
+        ("satellite_id", |r| r.satellite_id.prn = 0),
+        ("satellite_id", |r| r.satellite_id.prn = 120),
+        ("pos_m", |r| r.pos_m[1] = f64::NAN),
+        ("clk_bias", |r| r.clk_bias = f64::INFINITY),
+        ("gamma_n", |r| r.gamma_n = 1.0e-120),
+        ("age_days", |r| r.age_days = Some(f64::NAN)),
+    ];
+    for (field, set) in cases {
+        let mut record = one_glonass_record();
+        set(&mut record);
+        for version in WRITTEN_VERSIONS {
+            assert_refused(version, NavItem::Glonass(record), field);
+        }
+    }
+    type SetSbas = fn(&mut SbasRecord);
+    let cases: [(&str, SetSbas); 5] = [
+        ("epoch", |r| r.epoch.second = 30.25),
+        ("epoch", |r| r.epoch.month = 13),
+        ("iodn", |r| r.iodn = Some(1.0 / 3.0)),
+        ("vel_m_s", |r| r.vel_m_s[0] = f64::NEG_INFINITY),
+        ("health", |r| r.health = f64::NAN),
+    ];
+    for (field, set) in cases {
+        let mut record = one_sbas_record();
+        set(&mut record);
+        for version in WRITTEN_VERSIONS {
+            assert_refused(version, NavItem::Sbas(record), field);
+        }
+    }
+}
+
+/// Every optional field of a Keplerian record is written by the messages that have a
+/// column for it, and refused by the others.
+#[test]
+fn broadcast_fields_without_a_place_are_refused() {
+    type Set = fn(&mut BroadcastRecord);
+    type Has = fn(GnssSystem, NavMessage) -> bool;
+    let legacy_gps: Has = |system, message| {
+        matches!(system, GnssSystem::Gps | GnssSystem::Qzss) && !message.is_cnav_family()
+    };
+    let cnav: Has = |_, message| message.is_cnav_family();
+    let cnav2: Has = |_, message| matches!(message, NavMessage::GpsCnav2 | NavMessage::QzssCnav2);
+    let legacy: Has = |_, message| !message.is_cnav_family();
+    let galileo: Has = |system, _| system == GnssSystem::Galileo;
+    let beidou: Has = |system, _| system == GnssSystem::BeiDou;
+    let cases: [(&str, Set, Has); 17] = [
+        (
+            "gps_tgd_s",
+            |r| r.group_delays.gps_tgd_s = Some(1.5e-9),
+            |system, _| !matches!(system, GnssSystem::Galileo | GnssSystem::BeiDou),
+        ),
+        (
+            "galileo_bgd_e5a_e1_s",
+            |r| r.group_delays.galileo_bgd_e5a_e1_s = Some(1.5e-9),
+            galileo,
+        ),
+        (
+            "galileo_bgd_e5b_e1_s",
+            |r| r.group_delays.galileo_bgd_e5b_e1_s = Some(1.5e-9),
+            galileo,
+        ),
+        (
+            "beidou_tgd1_s",
+            |r| r.group_delays.beidou_tgd1_s = Some(1.5e-9),
+            beidou,
+        ),
+        (
+            "beidou_tgd2_s",
+            |r| r.group_delays.beidou_tgd2_s = Some(1.5e-9),
+            beidou,
+        ),
+        (
+            "cnav_isc_l1ca_s",
+            |r| r.group_delays.cnav_isc_l1ca_s = Some(1.5e-9),
+            cnav,
+        ),
+        (
+            "cnav_isc_l2c_s",
+            |r| r.group_delays.cnav_isc_l2c_s = Some(1.5e-9),
+            cnav,
+        ),
+        (
+            "cnav_isc_l5i5_s",
+            |r| r.group_delays.cnav_isc_l5i5_s = Some(1.5e-9),
+            cnav,
+        ),
+        (
+            "cnav_isc_l5q5_s",
+            |r| r.group_delays.cnav_isc_l5q5_s = Some(1.5e-9),
+            cnav,
+        ),
+        (
+            "cnav_isc_l1cd_s",
+            |r| r.group_delays.cnav_isc_l1cd_s = Some(1.5e-9),
+            cnav2,
+        ),
+        (
+            "cnav_isc_l1cp_s",
+            |r| r.group_delays.cnav_isc_l1cp_s = Some(1.5e-9),
+            cnav2,
+        ),
+        (
+            "fit_interval_s",
+            |r| r.fit_interval_s = Some(4.0 * SECONDS_PER_HOUR),
+            legacy_gps,
+        ),
+        (
+            "stated.orbit5_field4",
+            |r| r.stated.orbit5_field4 = Some(1.0),
+            legacy,
+        ),
+        (
+            "stated.orbit6_field4",
+            |r| r.stated.orbit6_field4 = Some(17.0),
+            |system, message| {
+                !message.is_cnav_family()
+                    && !matches!(system, GnssSystem::Galileo | GnssSystem::BeiDou)
+            },
+        ),
+        (
+            "stated.transmission_time_sow",
+            |r| r.stated.transmission_time_sow = Some(1.0),
+            legacy,
+        ),
+        (
+            "stated.orbit7_field3",
+            |r| r.stated.orbit7_field3 = Some(1.0),
+            legacy,
+        ),
+        (
+            "stated.orbit7_field4",
+            |r| r.stated.orbit7_field4 = Some(1.0),
+            legacy,
+        ),
+    ];
+    let records = records_of_every_message();
+    assert!(records.len() >= 9, "{}", records.len());
+    for (_, base) in &records {
+        for (field, set, has) in cases {
+            let mut record = *base;
+            set(&mut record);
+            for version in WRITTEN_VERSIONS {
+                if record.message.is_cnav_family() && version.major < 4 {
+                    assert_refused(version, NavItem::Ephemeris(record), "RINEX 4");
+                } else if has(record.satellite_id.system, record.message) {
+                    let entry = NavEntry::new(NavItem::Ephemeris(record));
+                    let read = write_and_read(&entry, &NavHeader::new(version))
+                        .unwrap_or_else(|e| panic!("{version} {field} {:?}: {e}", record.message));
+                    let NavItem::Ephemeris(read) = read.item else {
+                        panic!("{version} {field}");
+                    };
+                    assert_eq!(read.group_delays, record.group_delays);
+                    assert_eq!(read.fit_interval_s, record.fit_interval_s);
+                } else {
+                    assert_refused(version, NavItem::Ephemeris(record), field);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn broadcast_values_that_change_are_refused() {
+    type Set = fn(&mut BroadcastRecord);
+    let cases: [(&str, Set); 16] = [
+        ("toc", |r| r.toc.tow_s += 0.5),
+        ("toc", |r| r.toc.week = u32::MAX),
+        ("toc", |r| r.toc.tow_s = f64::NAN),
+        ("toc", |r| r.toc.system = TimeScale::Utc),
+        ("clock.toc_sow", |r| r.clock.toc_sow += 1.0),
+        ("toe", |r| r.toe.week += 1),
+        ("toe", |r| r.toe.tow_s += 0.5),
+        ("satellite_id", |r| r.satellite_id.prn = 0),
+        ("message", |r| {
+            r.message = NavMessage::GalileoInav;
+            r.stated.orbit5_field2 = None;
+        }),
+        ("elements.m0", |r| r.elements.m0 = f64::NAN),
+        ("elements.toe_sow", |r| {
+            r.elements.toe_sow = r.toe.tow_s + 1.0 / 3.0;
+            r.toe.tow_s = r.elements.toe_sow;
+        }),
+        ("clock.af0", |r| r.clock.af0 = f64::INFINITY),
+        ("sv_health", |r| r.sv_health = f64::NAN),
+        ("sv_accuracy_m", |r| r.sv_accuracy_m = Some(f64::NAN)),
+        ("fit_interval_s", |r| r.fit_interval_s = Some(10_000.0)),
+        ("cnav", |r| r.cnav = Some(sample_cnav(r.toe))),
+    ];
+    let g01 = parse_nav(&nav_text(&g01_lines())).expect("G01")[0];
+    for (field, set) in cases {
+        let mut record = g01;
+        set(&mut record);
+        for version in WRITTEN_VERSIONS {
+            // The week may be found wrong by way of the time it gives.
+            let field = if field == "elements.toe_sow" {
+                "toe"
+            } else {
+                field
+            };
+            assert_refused(version, NavItem::Ephemeris(record), field);
+        }
+    }
+    let mut record = g01;
+    record.issue_of_data = None;
+    assert_refused(
+        NavVersion::new(3, 4),
+        NavItem::Ephemeris(record),
+        "issue_of_data",
+    );
+
+    // The fit interval of a version that has a flag for one hour, and of QZSS.
+    let mut record = g01;
+    record.stated.orbit7_field2 = None;
+    record.fit_interval_s = Some(3_600.0);
+    assert_refused(
+        NavVersion::new(3, 2),
+        NavItem::Ephemeris(record),
+        "fit_interval_s",
+    );
+    let read = write_and_read(
+        &NavEntry::new(NavItem::Ephemeris(record)),
+        &NavHeader::new(NavVersion::new(3, 4)),
+    );
+    let Ok(NavItem::Ephemeris(read)) = read.map(|entry| entry.item) else {
+        panic!("one hour in 3.04");
+    };
+    assert_eq!(read.fit_interval_s, Some(3_600.0));
+    let mut record = g01;
+    record.satellite_id.system = GnssSystem::Qzss;
+    record.message = NavMessage::QzssLnav;
+    for (seconds, held) in [(7_200.0, true), (14_400.0, true), (21_600.0, false)] {
+        record.fit_interval_s = Some(seconds);
+        for version in WRITTEN_VERSIONS {
+            let item = NavItem::Ephemeris(record);
+            if held {
+                let read = write_and_read(&NavEntry::new(item), &NavHeader::new(version));
+                let Ok(NavItem::Ephemeris(read)) = read.map(|entry| entry.item) else {
+                    panic!("{seconds} s in {version}");
+                };
+                assert_eq!(read.fit_interval_s, Some(seconds));
+            } else {
+                assert_refused(version, item, "fit_interval_s");
+            }
+        }
+    }
+}
+
+fn sample_cnav(top: GnssWeekTow) -> CnavParameters {
+    CnavParameters {
+        adot_m_s: 0.0,
+        delta_n0_dot_rad_s2: 0.0,
+        top,
+        ura_ed_index: 0,
+        ura_ned0_index: 0,
+        ura_ned1_index: 0,
+        ura_ned2_index: 0,
+        transmission_time_sow: 0.0,
+        flags: None,
+    }
+}
+
+#[test]
+fn cnav_values_that_change_are_refused() {
+    let mut text = String::from(V4_NAV_HEADER);
+    text.push_str("> EPH G03 CNAV\n");
+    push_owned_lines(&mut text, &cnav_lines("G03"));
+    let base = parse_nav(&text).expect("CNAV")[0];
+    type Set = fn(&mut BroadcastRecord, &mut CnavParameters);
+    let cases: [(&str, Set); 11] = [
+        ("issue_of_data", |r, _| {
+            r.issue_of_data = Some(BroadcastIssue {
+                issue: 5,
+                message: NavMessage::GpsCnav,
+            })
+        }),
+        ("week", |r, _| r.week += 1),
+        ("fit_interval_s", |r, _| r.fit_interval_s = Some(10_800.0)),
+        ("sv_accuracy_m", |r, _| r.sv_accuracy_m = Some(123.0)),
+        ("sv_health", |r, _| r.sv_health = 63.0),
+        ("cnav.ura_ed_index", |_, c| c.ura_ed_index = 16),
+        ("cnav.ura_ned0_index", |_, c| c.ura_ned0_index = -17),
+        ("cnav.ura_ned1_index", |_, c| c.ura_ned1_index = 8),
+        ("cnav.ura_ned2_index", |_, c| c.ura_ned2_index = 8),
+        ("cnav.top", |_, c| {
+            c.top.tow_s = 1.0 / 3.0 * 1.0e6 + 1.0e-6 / 3.0
+        }),
+        ("cnav.top", |_, c| c.top.system = TimeScale::Gst),
+    ];
+    for (field, set) in cases {
+        let mut record = base;
+        let mut cnav = record.cnav.expect("cnav");
+        set(&mut record, &mut cnav);
+        record.cnav = Some(cnav);
+        if field == "cnav.top" && cnav.top.system == TimeScale::Gpst {
+            // A time of week rounds to the digits of its column.
+            let version = NavHeader::new(NavVersion::new(4, 0));
+            assert!(write_and_read(&NavEntry::new(NavItem::Ephemeris(record)), &version).is_ok());
+            continue;
+        }
+        assert_refused(NavVersion::new(4, 0), NavItem::Ephemeris(record), field);
+    }
+}
+
+/// In RINEX 3 the data-source word names the message of a Galileo record.
+#[test]
+fn a_galileo_word_that_names_another_message_is_refused_in_version_3() {
+    let mut record = parse_nav(&nav_text(&e01_lines())).expect("E01")[0];
+    record.message = NavMessage::GalileoInav;
+    assert_refused(NavVersion::new(3, 4), NavItem::Ephemeris(record), "message");
+    let entry = NavEntry::new(NavItem::Ephemeris(record));
+    assert!(write_and_read(&entry, &NavHeader::new(NavVersion::new(4, 0))).is_ok());
+    record.stated.orbit5_field2 = None;
+    let entry = NavEntry::new(NavItem::Ephemeris(record));
+    assert!(write_and_read(&entry, &NavHeader::new(NavVersion::new(3, 4))).is_ok());
+}
+
+/// Every record and frame of the fixtures, changed in one number, is written in its
+/// file's version and reads back as the changed value.
+#[test]
+fn a_read_entry_with_one_change_is_written_and_reads_back() {
+    for path in all_nav_fixture_paths() {
+        let source = parse_nav_file(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut changed = source.clone();
+        for entry in &mut changed.entries {
+            match &mut entry.item {
+                NavItem::Ephemeris(record) => record.clock.af0 = 1.25e-4,
+                NavItem::Glonass(record) => record.clk_bias = 1.25e-4,
+                NavItem::Sbas(record) => record.af0_s = 1.25e-7,
+                NavItem::SystemTimeOffset(frame) => frame.a0_s = 1.25e-9,
+                NavItem::EarthOrientation(frame) => frame.xp[0] = Some(0.125),
+                NavItem::Ionosphere(frame) => {
+                    // The values hold the coefficients: both have to change.
+                    let place = usize::from(frame.message_token == "L1NV") * 3;
+                    frame.values[place] = Some(1.25e-8);
+                    match &mut frame.model {
+                        IonosphereModel::Klobuchar { coefficients, .. } => {
+                            coefficients.alpha[0] = 1.25e-8;
+                        }
+                        IonosphereModel::NequickG { coefficients, .. } => {
+                            coefficients.ai0 = 1.25e-8;
+                        }
+                        IonosphereModel::Bdgim(alpha) => alpha[0] = 1.25e-8,
+                    }
+                }
+                NavItem::Undecoded(_) => {}
+            }
+        }
+        let written = encode_nav_file(&changed).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let read = parse_nav_file(&written).unwrap();
+        assert_eq!(read.entries.len(), changed.entries.len(), "{path}");
+        for (read, held) in read.entries.iter().zip(&changed.entries) {
+            assert_eq!(read.item, held.item, "{path} line {}", held.line);
+        }
+
+        // The header likewise.
+        let mut changed = source.clone();
+        changed.header.comments.push("one more comment".to_string());
+        let written = encode_nav_file(&changed).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let read = parse_nav_file(&written).unwrap();
+        assert_eq!(read.header.comments, changed.header.comments, "{path}");
+        assert_eq!(read.header.iono, changed.header.iono, "{path}");
+        assert_eq!(read.header.leap_seconds, changed.header.leap_seconds);
+        assert_eq!(read.header.other_records, changed.header.other_records);
+        assert_eq!(
+            read.header.time_system_corrections,
+            changed.header.time_system_corrections
+        );
+    }
+}
+
+/// A file whose version is changed is written with every stated value, or refused.
+#[test]
+fn an_entry_moved_to_another_version_keeps_what_it_states_or_is_refused() {
+    let mut kept = 0;
+    let mut refused = 0;
+    for path in all_nav_fixture_paths() {
+        let source = parse_nav_file(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for version in WRITTEN_VERSIONS {
+            let header = NavHeader::new(version);
+            // A day of a mixed file has thousands of like records.
+            for entry in source.entries.iter().step_by(7) {
+                let read = match write_and_read(entry, &header) {
+                    Ok(read) => read,
+                    Err(_) => {
+                        refused += 1;
+                        continue;
+                    }
+                };
+                kept += 1;
+                match (&entry.item, &read.item) {
+                    (NavItem::Ephemeris(held), NavItem::Ephemeris(read)) => {
+                        let mut read = *read;
+                        if matches!(held.satellite_id.system, GnssSystem::Gps | GnssSystem::Qzss) {
+                            // The versions spell the fit interval differently.
+                            read.stated.orbit7_field2 = held.stated.orbit7_field2;
+                        }
+                        assert_eq!(read, *held, "{path} line {} in {version}", entry.line);
+                    }
+                    (held, read) => {
+                        assert_eq!(held, read, "{path} line {} in {version}", entry.line)
+                    }
+                }
+            }
+        }
+    }
+    assert!(kept > 1000 && refused > 100, "{kept} {refused}");
+}
+
+/// RINEX 2 states tenths of a second, and a record read from it is not restated in
+/// version 3, whose reader would take its lines for no record.
+#[test]
+fn rinex_2_records_keep_tenths_of_a_second_and_are_formatted_for_version_3() {
+    let mut record = parse_nav(&nav_text(&g01_lines())).expect("G01")[0];
+    record.toc.tow_s += 0.5;
+    record.clock.toc_sow += 0.5;
+    let entry = NavEntry::new(NavItem::Ephemeris(record));
+    let mut header = NavHeader::new(NavVersion::new(2, 11));
+    header.satellite_system = None;
+    let read = write_and_read(&entry, &header).expect("tenths in version 2");
+    assert_eq!(read.item, entry.item);
+    assert_refused(NavVersion::new(3, 4), entry.item, "toc");
+    record.toc.tow_s += 0.03;
+    record.clock.toc_sow += 0.03;
+    assert_refused(NavVersion::new(2, 11), NavItem::Ephemeris(record), "toc");
+
+    record = parse_nav(&nav_text(&g01_lines())).expect("G01")[0];
+    let read = write_and_read(&NavEntry::new(NavItem::Ephemeris(record)), &header).expect("2.11");
+    assert!(read.text[0].starts_with(" 1 20 "), "{}", read.text[0]);
+    let moved = write_and_read(&read, &NavHeader::new(NavVersion::new(3, 4))).expect("3.04");
+    assert!(moved.text[0].starts_with("G01 2020 "), "{}", moved.text[0]);
+    assert_eq!(moved.item, NavItem::Ephemeris(record));
+
+    // A two-digit year stands for one of a hundred.
+    record.toc.week += 5_218;
+    record.toe.week += 5_218;
+    record.week += 5_218;
+    assert_refused(NavVersion::new(2, 11), NavItem::Ephemeris(record), "toc");
+}
+
+#[test]
+fn frames_that_change_are_refused() {
+    let epoch = NavEpoch {
+        year: 2026,
+        month: 1,
+        day: 4,
+        hour: 0,
+        minute: 0,
+        second: 0.0,
+    };
+    let v4 = NavVersion::new(4, 0);
+    let offset = SystemTimeOffset {
+        satellite_id: GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap(),
+        message_token: "LNAV".to_string(),
+        reference_epoch: epoch,
+        offset_code: "GPUT".to_string(),
+        sbas_id: None,
+        utc_id: Some("UTC(USNO)".to_string()),
+        transmission_time_sow: 0.0,
+        a0_s: 1.0e-9,
+        a1_s_s: None,
+        a2_s_s2: None,
+    };
+    let kept = write_and_read(
+        &NavEntry::new(NavItem::SystemTimeOffset(offset.clone())),
+        &NavHeader::new(v4),
+    );
+    assert_eq!(
+        kept.expect("write").item,
+        NavItem::SystemTimeOffset(offset.clone())
+    );
+    type Set = fn(&mut SystemTimeOffset);
+    let cases: [(&str, Set); 7] = [
+        ("reference_epoch", |f| f.reference_epoch.second = 0.5),
+        ("offset_code", |f| f.offset_code = "G".repeat(19)),
+        ("offset_code", |f| f.offset_code = String::new()),
+        ("utc_id", |f| f.utc_id = Some("U".repeat(19))),
+        ("message_token", |f| f.message_token = "LNAV X".to_string()),
+        ("a0_s", |f| f.a0_s = f64::NAN),
+        ("line break", |f| f.utc_id = Some("UTC\nX".to_string())),
+    ];
+    for (field, set) in cases {
+        let mut frame = offset.clone();
+        set(&mut frame);
+        assert_refused(v4, NavItem::SystemTimeOffset(frame), field);
+    }
+    assert_refused(
+        NavVersion::new(3, 5),
+        NavItem::SystemTimeOffset(offset),
+        "RINEX 4",
+    );
+
+    let orientation = EarthOrientation {
+        satellite_id: GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap(),
+        message_token: "CNVX".to_string(),
+        reference_epoch: epoch,
+        xp: [Some(0.1), None, None],
+        yp: [Some(0.2), None, None],
+        transmission_time_sow: 0.0,
+        dut1: [Some(0.3), None, None],
+    };
+    let mut frame = orientation.clone();
+    frame.yp[0] = None;
+    assert_refused(v4, NavItem::EarthOrientation(frame), "yp");
+    let mut frame = orientation;
+    frame.dut1[1] = Some(f64::NAN);
+    assert_refused(v4, NavItem::EarthOrientation(frame), "dut1");
+
+    let values: Vec<Option<f64>> = (1..=8).map(|k| Some(f64::from(k) / 128.0)).collect();
+    let four = |first: usize| core::array::from_fn(|k| values[first + k].unwrap());
+    let ionosphere = IonosphereFrame {
+        satellite_id: GnssSatelliteId::new(GnssSystem::Gps, 1).unwrap(),
+        message_token: "LNAV".to_string(),
+        transmission_epoch: epoch,
+        model: IonosphereModel::Klobuchar {
+            coefficients: KlobucharAlphaBeta {
+                alpha: four(0),
+                beta: four(4),
+            },
+            region_code: None,
+        },
+        values,
+    };
+    let kept = write_and_read(
+        &NavEntry::new(NavItem::Ionosphere(ionosphere.clone())),
+        &NavHeader::new(v4),
+    );
+    assert_eq!(
+        kept.expect("write").item,
+        NavItem::Ionosphere(ionosphere.clone())
+    );
+    type SetIon = fn(&mut IonosphereFrame);
+    let cases: [(&str, SetIon); 6] = [
+        ("transmission_epoch", |f| f.transmission_epoch.second = 0.5),
+        ("message_token", |f| f.message_token = "IFNV".to_string()),
+        ("values", |f| f.values.truncate(7)),
+        ("values", |f| f.values.extend([None, Some(1.0)])),
+        ("model", |f| f.values[0] = Some(5.0e-8)),
+        ("model", |f| {
+            if let IonosphereModel::Klobuchar { region_code, .. } = &mut f.model {
+                *region_code = Some(3.0);
+            }
+        }),
+    ];
+    for (field, set) in cases {
+        let mut frame = ionosphere.clone();
+        set(&mut frame);
+        assert_refused(v4, NavItem::Ionosphere(frame), field);
+    }
+}
+
+/// A block that is kept as text is written only where the version reads it as one block.
+#[test]
+fn undecoded_text_is_refused_where_it_is_no_block() {
+    let block = |lines: &[&str]| {
+        let mut entry = NavEntry::new(NavItem::Undecoded(UndecodedBlock {
+            satellite: "G01".to_string(),
+            message_token: None,
+            reason: UndecodedReason::NotDecoded,
+        }));
+        entry.kind = NavEntryKind::Ephemeris;
+        entry.text = lines.iter().map(|line| (*line).to_string()).collect();
+        entry
+    };
+    let file = |version| NavFile::new(NavHeader::new(version));
+    let (v3, v4) = (file(NavVersion::new(3, 4)), file(NavVersion::new(4, 0)));
+    let frame = block(&["> EPH C01 CNV9", "C01 2026 01 04 00 00 00"]);
+    assert!(v4.check_entry(&frame).is_ok());
+    assert!(v3.check_entry(&frame).is_err());
+    let record = block(&["G01 2026 01 04 00 00 00", "    broken"]);
+    assert!(v3.check_entry(&record).is_ok());
+    assert!(v4.check_entry(&record).is_err());
+    assert!(v4.check_entry(&block(&[])).is_err());
+}
+
+#[test]
+fn header_fields_that_change_are_refused() {
+    type Set = fn(&mut NavHeader);
+    let correction = || TimeSystemCorrection {
+        code: "GPUT".to_string(),
+        a0_s: 1.0e-9,
+        a1_s_s: Some(2.0e-15),
+        reference_time_s: Some(61_440.0),
+        reference_week: Some(2_111.0),
+        source: None,
+        utc_id: None,
+    };
+    let cases: [(&str, Set); 16] = [
+        ("file_type", |h| h.file_type = 'G'),
+        ("version", |h| h.version = NavVersion::new(5, 0)),
+        ("program", |h| {
+            h.program = Some(crate::rinex_obs::PgmRunByDate {
+                program: "a program with a long name".to_string(),
+                run_by: String::new(),
+                date: String::new(),
+            })
+        }),
+        ("comments", |h| h.comments.push("c".repeat(61))),
+        ("line break", |h| h.comments.push("a\nb".to_string())),
+        ("iono_rows", |h| {
+            h.iono_rows.push(HeaderIonoRow {
+                label: "GPSA".to_string(),
+                values: [Some(1.0e-8); 4],
+                time_mark: None,
+                satellite: None,
+            });
+            h.iono_rows.push(HeaderIonoRow {
+                label: "GPSB".to_string(),
+                values: [Some(1.0e5); 4],
+                time_mark: None,
+                satellite: None,
+            });
+        }),
+        ("iono.beidou_bdgim", |h| {
+            h.iono.beidou_bdgim = Some([1.0; 9])
+        }),
+        ("iono.galileo_disturbance_flags", |h| {
+            h.iono.galileo_disturbance_flags = Some(1.0)
+        }),
+        ("iono.gps", |h| {
+            h.iono.gps = Some(KlobucharAlphaBeta {
+                alpha: [f64::NAN; 4],
+                beta: [0.0; 4],
+            })
+        }),
+        ("a0_s", |h| h.time_system_corrections[0].a0_s = f64::NAN),
+        ("reference_time_s", |h| {
+            h.time_system_corrections[0].reference_time_s = Some(0.123_456_789)
+        }),
+        ("reference_week", |h| {
+            h.time_system_corrections[0].reference_week = Some(1_234_567.0)
+        }),
+        ("utc_id", |h| {
+            h.time_system_corrections[0].utc_id = Some("123".to_string())
+        }),
+        ("leap_seconds", |h| {
+            h.leap_seconds = Some(crate::rinex_obs::ObsLeapSeconds {
+                current: 1_234_567,
+                delta_future: None,
+                week: None,
+                day: None,
+                time_system: None,
+            })
+        }),
+        ("other_records", |h| {
+            h.other_records
+                .push(format!("{:<60}END OF HEADER", "early"))
+        }),
+        ("satellite_system", |h| h.satellite_system = Some('é')),
+    ];
+    let build = |set: Option<Set>| {
+        let mut header = NavHeader::new(NavVersion::new(3, 4));
+        header.comments.push("a comment, größer".to_string());
+        header.time_system_corrections.push(correction());
+        if let Some(set) = set {
+            set(&mut header);
+        }
+        encode_nav_file(&NavFile::new(header.clone())).map(|text| (header, text))
+    };
+    let (header, text) = build(None).expect("a header that fits");
+    let read = parse_nav_file(&text).expect("read").header;
+    assert_eq!(read.comments, header.comments);
+    assert_eq!(read.time_system_corrections, header.time_system_corrections);
+    for (field, set) in cases {
+        match build(Some(set)) {
+            Err(NavWriteError::NotRepresentable { line: 0, reason }) => {
+                assert!(reason.contains(field), "{field}: {reason}");
+            }
+            other => panic!("{field}: {other:?}"),
+        }
+    }
+    // RINEX 2 has no column for the source of the UTC parameters.
+    let mut header = NavHeader::new(NavVersion::new(2, 11));
+    header.time_system_corrections.push(TimeSystemCorrection {
+        source: Some("G05".to_string()),
+        ..correction()
+    });
+    let refused = encode_nav_file(&NavFile::new(header)).expect_err("no column");
+    assert!(refused.to_string().contains("source"), "{refused}");
+}
+
+/// Files with random damage are still written back byte for byte, and an entry read from
+/// one, formatted from its fields, reads back as itself or is refused.
+#[test]
+fn damaged_files_are_written_back_and_never_change_in_silence() {
+    let small = |path: &&str| std::fs::metadata(path).unwrap().len() < 200_000;
+    let texts: Vec<String> = all_nav_fixture_paths()
+        .iter()
+        .filter(|path| small(path))
+        .map(|path| {
+            let text = std::fs::read_to_string(path).unwrap();
+            let lines: Vec<&str> = text.lines().take(160).collect();
+            lines.join("\n")
+        })
+        .collect();
+    assert!(texts.len() >= 3, "{}", texts.len());
+    let mut state = 20_261_228_u64;
+    let mut next = |below: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) as usize % below
+    };
+    for round in 0..1_500 {
+        let mut bytes = texts[round % texts.len()].clone().into_bytes();
+        for _ in 0..=next(6) {
+            let at = next(bytes.len());
+            bytes[at] = b"0123456789 .-+eDGRECJIS>*\n\r"[next(27)];
+        }
+        let text = String::from_utf8(bytes).unwrap();
+        let Ok(file) = parse_nav_file(&text) else {
+            continue;
+        };
+        assert_eq!(encode_nav_file(&file).expect("a file as read"), text);
+        for entry in &file.entries {
+            if matches!(entry.item, NavItem::Undecoded(_)) {
+                continue;
+            }
+            let built = NavEntry::new(entry.item.clone());
+            let Ok(read) = write_and_read(&built, &file.header) else {
+                continue;
+            };
+            let same = held::item_reads_back(&entry.item, &read.item);
+            assert_eq!(same, Ok(()), "{text}");
+        }
+    }
+}
