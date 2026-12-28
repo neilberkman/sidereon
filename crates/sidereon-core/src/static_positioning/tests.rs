@@ -184,7 +184,7 @@ fn pseudorange(
         TRUTH,
         clock_m,
         RANGE_M,
-        ionosphere_for(sat.system, &inputs, env.eph),
+        ionosphere_for(sat.system, &inputs),
     )
     .expect("synthetic satellite in store")
     .p_hat_m
@@ -507,7 +507,7 @@ impl MidLatitudeSky {
                     site_ecef,
                     true_clock_m,
                     pr,
-                    ionosphere_for(sat.system, &iono_inputs, env.eph),
+                    ionosphere_for(sat.system, &iono_inputs),
                 )
                 .expect("synthetic model");
                 pr = model.p_hat_m;
@@ -1617,7 +1617,7 @@ fn hand_covariance(
             rx,
             clock_m_by_epoch[&row.epoch_index],
             p_meas,
-            ionosphere_for(row.satellite_id.system, &inputs, env.eph),
+            ionosphere_for(row.satellite_id.system, &inputs),
         )
         .expect("synthetic satellite model");
         let sat_pos = sat.sat_rot_ecef_m;

@@ -65,6 +65,7 @@ use crate::astro::math::portable;
 use crate::astro::time::{ExactEpoch, RtklibEpoch};
 use crate::geometry_quality::{classify, GeometryQuality, GeometryQualityThresholds};
 use nalgebra::{DMatrix, DVector};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(test, sidereon_repo_tests))]
@@ -1506,12 +1507,9 @@ impl GalileoIonosphereModel {
 /// For broadcast corrections, Galileo takes the NeQuick-G group delay when
 /// `galileo_nequick` (`GAL`) is present, and BeiDou uses the `beidou_klobuchar`
 /// (`BDSA`/`BDSB`) set of the inputs, or without one the set the navigation product
-/// of `eph` states for the receive epoch. Other cases use GPS Klobuchar.
-pub(crate) fn ionosphere_for<'a>(
-    system: GnssSystem,
-    inputs: &'a SolveInputs,
-    eph: &dyn EphemerisSource,
-) -> SppIonosphere<'a> {
+/// states for the receive epoch, which [`with_product_beidou_set`] puts in the inputs
+/// once for a solve. Other cases use GPS Klobuchar.
+pub(crate) fn ionosphere_for<'a>(system: GnssSystem, inputs: &'a SolveInputs) -> SppIonosphere<'a> {
     if let Some(grid) = inputs
         .sbas_iono
         .as_ref()
@@ -1519,24 +1517,27 @@ pub(crate) fn ionosphere_for<'a>(
     {
         return SppIonosphere::SbasGrid(grid);
     }
-    match (system, inputs.galileo_nequick) {
-        (GnssSystem::Galileo, Some(gal)) => SppIonosphere::NequickG(gal),
-        (GnssSystem::BeiDou, _) => {
-            SppIonosphere::Klobuchar(beidou_klobuchar_for(inputs, eph).unwrap_or(inputs.klobuchar))
-        }
+    match (system, inputs.galileo_nequick, inputs.beidou_klobuchar) {
+        (GnssSystem::Galileo, Some(gal), _) => SppIonosphere::NequickG(gal),
+        (GnssSystem::BeiDou, _, Some(bds)) => SppIonosphere::Klobuchar(bds),
         _ => SppIonosphere::Klobuchar(inputs.klobuchar),
     }
 }
 
-/// The BeiDou Klobuchar set of a solve: the stated one, or the one the navigation
-/// product of `eph` states for the receive epoch in GPS time. `None` where the
-/// ionosphere is not corrected and nothing is stated.
-fn beidou_klobuchar_for(
-    inputs: &SolveInputs,
-    eph: &dyn EphemerisSource,
-) -> Option<KlobucharCoeffs> {
-    if inputs.beidou_klobuchar.is_some() || !inputs.corrections.ionosphere {
-        return inputs.beidou_klobuchar;
+/// The BeiDou Klobuchar set a solve takes from the navigation product of `eph`: the one
+/// it states for the receive epoch in GPS time. `None` where the inputs state a set, or
+/// where the solve reads none: without the ionosphere correction, under an SBAS grid and
+/// without BeiDou observations.
+fn product_beidou_set(eph: &dyn EphemerisSource, inputs: &SolveInputs) -> Option<KlobucharCoeffs> {
+    if inputs.beidou_klobuchar.is_some()
+        || !inputs.corrections.ionosphere
+        || inputs.sbas_iono.is_some()
+        || !inputs
+            .observations
+            .iter()
+            .any(|observation| observation.satellite_id.system == GnssSystem::BeiDou)
+    {
+        return None;
     }
     let t_gpst_j2000_s = match eph.query_time_scale() {
         None | Some(crate::astro::time::TimeScale::Gpst) => inputs.t_rx_j2000_s,
@@ -1547,6 +1548,26 @@ fn beidou_klobuchar_for(
             }),
     };
     eph.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+}
+
+/// `inputs` with `set` as their BeiDou Klobuchar set, or as they are without one.
+fn with_beidou_set(inputs: &SolveInputs, set: Option<KlobucharCoeffs>) -> Cow<'_, SolveInputs> {
+    match set {
+        Some(set) => Cow::Owned(SolveInputs {
+            beidou_klobuchar: Some(set),
+            ..inputs.clone()
+        }),
+        None => Cow::Borrowed(inputs),
+    }
+}
+
+/// `inputs` with the BeiDou Klobuchar set of the product where they state none
+/// ([`product_beidou_set`]). A solve from one start looks the set up here once.
+pub(crate) fn with_product_beidou_set<'a>(
+    eph: &dyn EphemerisSource,
+    inputs: &'a SolveInputs,
+) -> Cow<'a, SolveInputs> {
+    with_beidou_set(inputs, product_beidou_set(eph, inputs))
 }
 
 /// Per-epoch inputs shared by every satellite's [`sat_model`] evaluation in a
@@ -2696,7 +2717,7 @@ fn select_at_with_query_memo(
             continue;
         }
         let b = clock_m(clock_system(sat.system, inputs.qzss_clock));
-        let ionosphere = ionosphere_for(sat.system, inputs, env.eph);
+        let ionosphere = ionosphere_for(sat.system, inputs);
         let model = match sat_model_checked_with_memos(
             &env,
             sat,
@@ -2938,7 +2959,7 @@ fn residual_unweighted_placed_with_query_memo(
             rx,
             b,
             p_meas,
-            ionosphere_for(sat.system, inputs, env.eph),
+            ionosphere_for(sat.system, inputs),
             query_memo,
             Some(&receiver_frame_memo),
         )
@@ -4238,7 +4259,7 @@ pub(crate) fn lost_grid_coverage(
     p_meas_m: f64,
 ) -> bool {
     if !matches!(
-        ionosphere_for(sat.system, inputs, env.eph),
+        ionosphere_for(sat.system, inputs),
         SppIonosphere::SbasGrid(_)
     ) {
         return false;
@@ -4486,7 +4507,7 @@ fn evaluate_used(
             .map(|o| o.pseudorange_m)
             .ok_or(SppError::EphemerisLost { satellite: sat })?;
         let b = state.clock_m(clock_system(sat.system, inputs.qzss_clock));
-        let ionosphere = ionosphere_for(sat.system, inputs, env.eph);
+        let ionosphere = ionosphere_for(sat.system, inputs);
         let m = match sat_model_checked(&env, sat, state.rx_ecef_m, b, p_meas, ionosphere) {
             Ok(m) => m,
             Err(SatModelGap::MissingGroupDelay) => return Err(missing_group_delay_error()),
@@ -4697,6 +4718,7 @@ fn solve_tracked(
     mut receive_epoch: Option<crate::astro::time::ExactEpochQuery>,
 ) -> Result<ReceiverSolution, SppError> {
     reject_duplicate_observations(inputs)?;
+    let inputs = &*with_product_beidou_set(eph, inputs);
     let placement = placement_options.map(|options| options.pseudoranges_m);
     let beidou_if_bias_corrected =
         placement_options.is_some_and(|options| options.beidou_if_bias_corrected);
@@ -4772,8 +4794,6 @@ fn solve_tracked(
                     fit_inputs.t_rx_j2000_s = receive_j2000_s;
                     fit_inputs.t_rx_second_of_day_s = env.t_rx_second_of_day_s;
                     receive_epoch = env.receive_epoch;
-                    // The placed source states no coefficients of its own.
-                    fit_inputs.beidou_klobuchar = beidou_klobuchar_for(inputs, eph);
                     precise_fit = Some((source, fit_inputs));
                 } else if native && inputs.observations.len() > rtklib::MAX_OBSERVATIONS {
                     let mut fit_inputs = inputs.clone();
@@ -5692,6 +5712,8 @@ pub(crate) struct EstposEpoch<'a> {
     gps_time_of_week_s: f64,
     sbas_epoch_s: f64,
     precise_env_epoch: Option<RtklibEpoch>,
+    /// The BeiDou Klobuchar set the solves of the epoch take from the product.
+    beidou_klobuchar: Option<KlobucharCoeffs>,
     ut1_departure: Option<crate::astro::time::DegradeReason>,
 }
 
@@ -5728,6 +5750,7 @@ impl<'a> EstposEpoch<'a> {
             },
             sbas_epoch_s,
             precise_env_epoch,
+            beidou_klobuchar: product_beidou_set(eph, inputs),
             ut1_departure: tracked.departure(),
         })
     }
@@ -5741,6 +5764,7 @@ impl<'a> EstposEpoch<'a> {
         with_geodetic: bool,
         seed: &mut [f64; 3],
     ) -> Result<ReceiverSolution, (SppError, bool)> {
+        let inputs = &*with_beidou_set(inputs, self.beidou_klobuchar);
         let kept: BTreeSet<_> = usable_observations(&inputs.observations)
             .map(|observation| observation.satellite_id)
             .collect();
@@ -6340,6 +6364,7 @@ pub(crate) mod test_support {
         rx: [f64; 3],
         clock_m: &dyn Fn(GnssSystem) -> f64,
     ) -> Vec<Observation> {
+        let inputs = &*with_product_beidou_set(eph, inputs);
         inputs
             .observations
             .iter()
@@ -6401,6 +6426,7 @@ pub(crate) mod test_support {
             .map(|&(system, clock_s)| (system, clock_s * C_M_S))
             .collect();
         let reference = clocks[0].1;
+        let inputs = &*with_product_beidou_set(eph, inputs);
         select_at(
             eph,
             inputs,
