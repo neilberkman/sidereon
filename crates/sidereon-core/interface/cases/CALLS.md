@@ -269,7 +269,8 @@ Input: `tle`, `station`, `time` (UTC). Results: `azimuth_deg`, `elevation_deg`, 
 ### passes.find
 Input: `tle`, `station`, `start`, `end` (UTC). Options: `elevation_mask_deg` (default 0), `step_s`, `time_tolerance_s`.
 Results: `count` and the lists `rise_unix_us`, `culmination_unix_us`, `set_unix_us`, `max_elevation_deg`. Times are rounded to whole
-microseconds from the exact passes. An `end` before `start` is refused; equal ends hold no pass. Elements that SGP4 refuses are `invalid_input`.
+microseconds from the exact passes. An `end` before `start` is refused; equal ends hold no pass. Elements that SGP4 refuses are `invalid_input`
+with the refused element as `field`, or `elements` when no single one is at fault, as for a satellite that decays before the window.
 
 ### passes.find_elements
 The same for an element set without a TLE. Input: `elements`, an object with `epoch` (UTC), `bstar`, `eccentricity`, `inclination_deg`,
