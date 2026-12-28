@@ -6,10 +6,16 @@
 //! full-fidelity products are available.
 
 pub use crate::reduced_orbit::{
-    drift, drift_piecewise_reduced_orbit_source, drift_reduced_orbit_source, fit,
-    fit_gcrs_trust_region, fit_piecewise, fit_piecewise_reduced_orbit_source,
-    fit_reduced_orbit_source, fit_with_model, piecewise_drift, piecewise_position,
-    piecewise_position_velocity, position, position_velocity, position_velocity_gcrs_at_offset,
+    drift, drift_piecewise_reduced_orbit_source,
+    drift_piecewise_reduced_orbit_source_with_validity, drift_reduced_orbit_source,
+    drift_reduced_orbit_source_with_validity, drift_with_validity, fit, fit_gcrs_trust_region,
+    fit_piecewise, fit_piecewise_reduced_orbit_source,
+    fit_piecewise_reduced_orbit_source_with_validity, fit_piecewise_with_validity,
+    fit_reduced_orbit_source, fit_reduced_orbit_source_with_validity, fit_with_model,
+    fit_with_validity, piecewise_drift, piecewise_drift_with_validity, piecewise_position,
+    piecewise_position_velocity, piecewise_position_velocity_with_validity,
+    piecewise_position_with_validity, position, position_velocity,
+    position_velocity_gcrs_at_offset, position_velocity_with_validity, position_with_validity,
     sample_reduced_orbit_source_steps, select_piecewise_segment, CalendarEpoch, DriftEntry,
     DriftReport, EcefSample, Elements, FitStats, Frame, Model, PiecewiseOrbit, PiecewiseOrbitError,
     PiecewiseOrbitSourceFit, PiecewiseOrbitSourceFitOptions, PiecewiseSegment, PositionVelocity,

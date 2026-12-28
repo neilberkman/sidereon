@@ -39,6 +39,8 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::observation::STANDARD_MAGNITUDE_RANGE_KM` (1000 km), and `DEFAULT_OEM_VERSION`, `DEFAULT_OPM_VERSION` and `DEFAULT_TDM_VERSION` ("2.0") in `astro::oem`, `astro::opm` and `astro::tdm`: the reference range of standard magnitudes, and the version for a new message.
 - `ephemeris::MergeOptions::validate`: the check of the options that `merge` makes, without products. `OutlierRejectOptions` implements `Default`, with `DEFAULT_POSITION_TOLERANCE_M` (0.5 m) and `DEFAULT_CLOCK_TOLERANCE_S` (5 ns), the tolerances of `MergeOptions::default`.
 - `precise_positioning::MeasurementWeights::from_sigmas`: the weights for code and phase noise stated as standard deviations.
+- `orbit` exports the reduced-orbit functions with a UT1 `ValidityMode`: `fit_with_validity`, `fit_reduced_orbit_source_with_validity`, `fit_piecewise_with_validity`, `fit_piecewise_reduced_orbit_source_with_validity`, `position_with_validity`, `position_velocity_with_validity`, `piecewise_position_with_validity`, `piecewise_position_velocity_with_validity`, `drift_with_validity`, `drift_reduced_orbit_source_with_validity`, `piecewise_drift_with_validity` and `drift_piecewise_reduced_orbit_source_with_validity`. With `ValidityMode::Permissive` they take epochs outside the UT1 table and report it in `Validated::degraded`. Only the functions that refuse such epochs could be called.
+- `ParseSatelliteIdError`: the error of `"G01".parse::<GnssSatelliteId>()` has a public name.
 
 ### Changed
 

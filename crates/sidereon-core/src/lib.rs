@@ -288,7 +288,7 @@ pub use geoid::{
     GeoidReference, GeoidReferenceFrame, GridRegistration, GridRowOrder, ProjVgridshiftArithmetic,
     ProjVgridshiftError, VerticalDatum, NGS_BIN_NODATA, NGS_BIN_NODATA_NEG, PROJ_GTX_NODATA,
 };
-pub use id::{GnssSatelliteId, GnssSystem, SatelliteIdError};
+pub use id::{GnssSatelliteId, GnssSystem, ParseSatelliteIdError, SatelliteIdError};
 pub use inertial::{
     gauss_markov_bias_decay, gauss_markov_bias_variance_increment, gravity_ecef_mps2,
     mechanize_ecef, normal_gravity_mps2, rodrigues_delta_dcm, simulate_imu_samples,
