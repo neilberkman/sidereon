@@ -6,7 +6,7 @@
   "call": "bias.code_dcb",
   "input": {
     "product": {
-      "file": "files/cod_p1c1_202606.dcb"
+      "file": "files/p1c1_202606.dcb"
     },
     "pair": [
       "P1",
@@ -33,8 +33,8 @@
   "options": {},
   "expect": {
     "values": {
-      "bias_s": "f64:3e05825aaef1232f",
-      "record_count": 498
+      "bias_s": "f64:3e15798ee2308c3a",
+      "record_count": 11
     }
   }
 }

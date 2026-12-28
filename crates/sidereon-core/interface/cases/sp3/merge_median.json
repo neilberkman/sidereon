@@ -13,7 +13,7 @@
         "file": "files/gfz_20260430.sp3"
       },
       {
-        "file": "files/jpl_20260430.sp3"
+        "file": "files/igs_20260430.sp3"
       }
     ],
     "sample": {
@@ -46,7 +46,7 @@
         "f64:4157e8a276f9db23",
         "f64:416bd592170a3d70"
       ],
-      "clock_s": "f64:bf2e75f15f1be960"
+      "clock_s": "f64:bf2e75f114579cfb"
     }
   }
 }
