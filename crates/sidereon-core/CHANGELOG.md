@@ -97,6 +97,7 @@ All notable changes to `sidereon-core` are documented here.
 - `rinex::nav::encode_nav_file` writes the tenths of a second of a `toc` in RINEX 2, which it rounded to a second, and formats a record read from RINEX 2 for a header changed to version 3. It wrote the RINEX 2 lines, which a RINEX 3 reader takes for no record.
 - `rinex::nav::ModernBroadcastRecord::to_rinex` refuses a `toc`, `toe`, `clock.toc_sow` or `elements.toe_sow` that is not the instant its frame states by `clock_epoch` and the time of week. It wrote the frame, which read back with other instants.
 - `nmea::write_gga` refuses a number that is not finite, a time or a coordinate out of range, a coordinate with more than 9 decimals and a sentence longer than 1024 bytes with `NmeaError::InvalidInput`, as the other sentence writers do. It wrote `NaN` or `inf` into the sentence, and more than 19 decimals ended in a panic. Clear the field to write the sentence without it.
+- `sbas_pl::sbas_obliquity_factor` and the error model of the protection levels take the shell of DO-229, 350 km above a sphere of 6378.1363 km, as the corrections of `sbas::SbasIonoGrid` do. They took a sphere of 6371 km. The factor at 0.7 rad is 1.45203, where it was 1.45194, and at 5 degrees 3.04064, where it was 3.03918; the pierce point of the error model moves with the radius. Take the new factor where you compare with stored values.
 
 ### Deprecated
 
