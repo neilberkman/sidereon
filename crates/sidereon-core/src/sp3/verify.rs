@@ -4,7 +4,7 @@
 //! for the position, clock and coverage rules of parsed products.
 
 use crate::id::GnssSatelliteId;
-use crate::observables::{ObservableEphemerisSource, ObservablesError};
+use crate::observables::{refuses_extrapolation, ObservableEphemerisSource, ObservablesError};
 
 /// One epoch of a supplied reference series to compare against.
 ///
@@ -71,7 +71,10 @@ pub struct InterpolationComparison {
 ///
 /// The first epoch the source cannot evaluate (out of coverage, unknown
 /// satellite, non-finite query) aborts with that [`ObservablesError`]; supply
-/// in-coverage epochs. An empty `reference` yields an empty, zero-valued report.
+/// in-coverage epochs. An epoch before the first or after the last record of `sat` is
+/// out of coverage ([`crate::Error::EpochOutOfRange`]), unless the options of the
+/// source state that it extrapolates
+/// ([`ObservableEphemerisSource::allows_extrapolation`]). An empty `reference` yields an empty, zero-valued report.
 pub fn compare_position_series(
     source: &dyn ObservableEphemerisSource,
     sat: GnssSatelliteId,
@@ -83,6 +86,9 @@ pub fn compare_position_series(
     let mut max_abs_clock_diff_s: Option<f64> = None;
 
     for reference_state in reference {
+        if refuses_extrapolation(source, sat, reference_state.query_j2000_s) {
+            return Err(ObservablesError::Ephemeris(crate::Error::EpochOutOfRange));
+        }
         let state = source.observable_state_at_j2000_s(sat, reference_state.query_j2000_s)?;
         let interpolated_position_m = state.position_ecef_m;
         let reference_position_m = reference_state.position_ecef_m;
@@ -258,5 +264,30 @@ mod tests {
             clock_s: None,
         }];
         assert!(compare_position_series(&source, gps(21), &reference).is_err());
+    }
+
+    /// The records are from 0 s to 9900 s.
+    #[test]
+    fn an_epoch_past_the_records_is_compared_only_where_the_source_extrapolates() {
+        let source = source();
+        let at = |query_j2000_s: f64| ReferenceState {
+            query_j2000_s,
+            position_ecef_m: [0.0; 3],
+            clock_s: None,
+        };
+        for query in [-1.0, 9_901.0, 10_500.0] {
+            assert_eq!(
+                compare_position_series(&source, gps(21), &[at(450.0), at(query)]),
+                Err(ObservablesError::Ephemeris(crate::Error::EpochOutOfRange)),
+                "{query}"
+            );
+        }
+        let options = source.interpolation_options().with_extrapolate(true);
+        let extrapolating = source.with_interpolation_options(options);
+        for query in [-1.0, 9_901.0, 10_500.0] {
+            let report = compare_position_series(&extrapolating, gps(21), &[at(query)])
+                .expect("extrapolation stated");
+            assert_eq!(report.per_epoch.len(), 1);
+        }
     }
 }

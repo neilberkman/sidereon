@@ -3094,7 +3094,7 @@ fn refuse_extrapolated_signal(
 
 /// Whether the state of `sat` at `t_j2000_s` is extrapolated and the source does not
 /// state that it may be.
-fn refuses_extrapolation(
+pub(crate) fn refuses_extrapolation(
     source: &(impl ObservableEphemerisSource + ?Sized),
     sat: GnssSatelliteId,
     t_j2000_s: f64,
