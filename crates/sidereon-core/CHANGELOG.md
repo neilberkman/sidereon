@@ -96,6 +96,7 @@ All notable changes to `sidereon-core` are documented here.
   Numbers are still rounded to the digits of their column. `stated.orbit7_field2` of GPS and QZSS, and `stated_freq_channel`, still give way to `fit_interval_s` and `freq_channel`. A file that was read and not changed still comes back byte for byte.
 - `rinex::nav::encode_nav_file` writes the tenths of a second of a `toc` in RINEX 2, which it rounded to a second, and formats a record read from RINEX 2 for a header changed to version 3. It wrote the RINEX 2 lines, which a RINEX 3 reader takes for no record.
 - `rinex::nav::ModernBroadcastRecord::to_rinex` refuses a `toc`, `toe`, `clock.toc_sow` or `elements.toe_sow` that is not the instant its frame states by `clock_epoch` and the time of week. It wrote the frame, which read back with other instants.
+- `nmea::write_gga` refuses a number that is not finite, a time or a coordinate out of range, a coordinate with more than 9 decimals and a sentence longer than 1024 bytes with `NmeaError::InvalidInput`, as the other sentence writers do. It wrote `NaN` or `inf` into the sentence, and more than 19 decimals ended in a panic. Clear the field to write the sentence without it.
 
 ### Deprecated
 
