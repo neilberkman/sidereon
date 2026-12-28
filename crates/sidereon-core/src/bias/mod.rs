@@ -2391,8 +2391,11 @@ enum DsbPath {
 /// and `BIAS_MODE` and `TIME_SYSTEM` rows when those rows lack them. Every
 /// field is checked to read back exactly: a numeric field is written only in a
 /// spelling within its section 4.8 width that reads back to the stored `f64`,
-/// and anything else is refused with a named [`BiasError`]. A satellite clock
-/// reference is not required, since section 4.6 requires one only for
+/// and anything else is refused with a named [`BiasError`]. A station of a code and a
+/// DOMES number, as CODE DCB files name receivers, is refused with a reason that names
+/// the number: the station column holds nine characters. To write such a product, read
+/// it from a DCB text that names the receivers by their four-character codes alone. A
+/// satellite clock reference is not required, since section 4.6 requires one only for
 /// products consistent with the ionosphere-free combination.
 pub fn write_bias_sinex(set: &BiasSet) -> Result<String, BiasError> {
     if set.source_format == Some(BiasSourceFormat::BiasSinex) {
@@ -3099,6 +3102,12 @@ fn format_sinex_solution_record(record: &BiasRecord) -> Result<String, BiasError
     let obs2 = record.obs2.as_deref().unwrap_or("");
     text_field(svn.as_str(), 4, "svn")?;
     text_field(prn.as_str(), 3, "prn")?;
+    if station.len() > 9 && matches!(station_form(&station), StationForm::CodeWithDomes(..)) {
+        return Err(BiasError::InvalidInput {
+            field: "station",
+            reason: "a DOMES number has no place in Bias-SINEX",
+        });
+    }
     text_field(station.as_str(), 9, "station")?;
     text_field(record.obs1.as_str(), 4, "obs1")?;
     text_field(obs2, 4, "obs2")?;
@@ -7175,6 +7184,17 @@ G     ABMF 97103M001         -1.365      -0.000
         record.target = BiasTarget::Receiver {
             system: GnssSystem::Gps,
             station: "ABMF 97103M001".to_string(),
+        };
+        assert_eq!(
+            format_sinex_solution_record(&record),
+            Err(BiasError::InvalidInput {
+                field: "station",
+                reason: "a DOMES number has no place in Bias-SINEX",
+            })
+        );
+        record.target = BiasTarget::Receiver {
+            system: GnssSystem::Gps,
+            station: "IN SP 0001".to_string(),
         };
         assert_eq!(
             format_sinex_solution_record(&record),

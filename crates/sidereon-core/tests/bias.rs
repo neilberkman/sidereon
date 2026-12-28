@@ -2041,6 +2041,53 @@ fn writers_refuse_time_scales_without_a_label_that_reads_back() {
     }
 }
 
+/// A CODE product names a receiver by code and DOMES number. The station column of
+/// Bias-SINEX has no room for the number, and the refusal says so.
+#[test]
+fn a_receiver_with_a_domes_number_is_named_by_its_code_for_bias_sinex() {
+    let bytes = std::fs::read("tests/fixtures/bias/made_up_p1c1_202606.dcb").unwrap();
+    let mut set = BiasSet::parse_code_dcb(&bytes, None).unwrap().value;
+    let header = BiasSinexHeader::new(
+        "TST",
+        BiasEpoch::new(2026, 182, 0).unwrap(),
+        "TST",
+        Some(BiasEpoch::new(2026, 152, 0).unwrap()),
+        Some(BiasEpoch::new(2026, 182, 0).unwrap()),
+    );
+    set.set_sinex_header(header.clone()).unwrap();
+    assert_eq!(
+        write_bias_sinex(&set),
+        Err(BiasError::InvalidInput {
+            field: "station",
+            reason: "a DOMES number has no place in Bias-SINEX",
+        })
+    );
+
+    // The same product with the receivers named by their codes alone.
+    let text = String::from_utf8(bytes).unwrap();
+    let codes: String = text
+        .split_inclusive('\n')
+        .map(|line| match line.as_bytes().get(11..20) {
+            Some(domes) if domes[5] == b'M' && domes[..5].iter().all(u8::is_ascii_digit) => {
+                format!("{}{:9}{}", &line[..11], "", &line[20..])
+            }
+            _ => line.to_string(),
+        })
+        .collect();
+    assert_ne!(codes, text);
+    let mut set = BiasSet::parse_code_dcb(codes.as_bytes(), None)
+        .unwrap()
+        .value;
+    set.set_sinex_header(header).unwrap();
+    let written = write_bias_sinex(&set).unwrap();
+    let read = BiasSet::parse_bias_sinex(written.as_bytes()).unwrap().value;
+    assert_eq!(read.records().len(), set.records().len());
+    assert_eq!(
+        read.receiver_code_dsb_seconds(GnssSystem::Gps, "ALGO", "C1W", "C1C", epoch(2026, 153, 0)),
+        set.receiver_code_dsb_seconds(GnssSystem::Gps, "ALGO", "C1W", "C1C", epoch(2026, 153, 0)),
+    );
+}
+
 #[test]
 fn dcb_set_written_as_bias_sinex_reads_back_exactly() {
     let text = "\
