@@ -118,8 +118,9 @@ pub enum QualityError {
     InvalidReliabilityParameter,
     /// RAIM residuals must be finite and aligned with used satellites.
     InvalidResiduals,
-    /// A linearized measurement set was empty, ragged, non-finite, or carried
-    /// fewer measurements than estimated state parameters.
+    /// A linearized measurement set was empty, ragged, non-finite, carried
+    /// fewer measurements than estimated state parameters, or named a
+    /// measurement twice.
     InvalidDesign,
     /// The weighted normal matrix `H^T W H` was singular or rank deficient, so
     /// no protected state correction exists.
@@ -1628,7 +1629,8 @@ pub fn spp_robust_fde_driver(
 /// state parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangeFdeRow {
-    /// Stable measurement identifier, e.g. a satellite token `"G01"`.
+    /// Stable measurement identifier, e.g. a satellite token `"G01"`. Every row
+    /// has its own.
     pub id: String,
     /// Observed-minus-computed range residual, metres.
     pub residual_m: f64,
@@ -2035,8 +2037,9 @@ fn validate_range_rows(rows: &[RangeFdeRow]) -> Result<usize, QualityError> {
     if n_state == 0 || rows.len() < n_state {
         return Err(QualityError::InvalidDesign);
     }
+    let mut ids = BTreeSet::new();
     for row in rows {
-        if row.design_row.len() != n_state {
+        if row.design_row.len() != n_state || !ids.insert(row.id.as_str()) {
             return Err(QualityError::InvalidDesign);
         }
         validate::finite_slice(&row.design_row, "design row")
@@ -4715,6 +4718,23 @@ mod tests {
                 Err(FdeError::Raim(QualityError::InvalidResiduals))
             ));
         }
+    }
+
+    #[test]
+    fn raim_fde_design_refuses_a_measurement_named_twice() {
+        let row = |id: &str, residual_m: f64| RangeFdeRow {
+            id: id.to_string(),
+            residual_m,
+            design_row: vec![1.0],
+            weight: 1.0,
+        };
+        let mut rows = vec![row("G01", 2.0), row("G02", 2.1), row("G03", 1.9)];
+        raim_fde_design(&rows, &RangeFdeOptions::default()).expect("distinct ids");
+        rows.push(row("G02", 50.0));
+        assert_eq!(
+            raim_fde_design(&rows, &RangeFdeOptions::default()),
+            Err(QualityError::InvalidDesign)
+        );
     }
 
     #[test]

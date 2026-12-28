@@ -14,6 +14,7 @@ pub use error_model::{
 };
 
 use crate::araim::protection::design_row;
+use crate::araim::subset_solutions::names_a_satellite_twice;
 use crate::araim::{AraimError, ProtectionModel};
 use crate::astro::math::netlib;
 use crate::dop::{design_rows_have_full_rank, ecef_to_enu_rotation};
@@ -64,7 +65,8 @@ pub struct SbasProtection {
 /// SBAS protection-level input or numerical failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SbasPlError {
-    /// The geometry does not have enough independent rows for the active clocks.
+    /// The geometry does not have enough independent rows for the active clocks,
+    /// or names a satellite twice.
     #[error("insufficient SBAS protection-level geometry")]
     InsufficientGeometry,
     /// A matrix operation or covariance projection failed.
@@ -94,7 +96,8 @@ pub enum SbasPlError {
 /// `G.T @ W`, `@ G`, `R @ S[:3]` and `(E @ diag(sigma**2)) @ E.T`.
 ///
 /// Geometry whose weighted design rows are rank-deficient in exact arithmetic
-/// returns [`SbasPlError::InsufficientGeometry`]. A sigma whose square
+/// returns [`SbasPlError::InsufficientGeometry`], as does a satellite named twice.
+/// A sigma whose square
 /// overflows gives its row zero weight and no covariance term.
 pub fn sbas_protection_levels(
     geometry: &ProtectionGeometry,
@@ -102,7 +105,7 @@ pub fn sbas_protection_levels(
     k: SbasKMultipliers,
 ) -> Result<SbasProtection, SbasPlError> {
     validate_k(k)?;
-    if geometry.rows.is_empty() {
+    if geometry.rows.is_empty() || names_a_satellite_twice(geometry) {
         return Err(SbasPlError::InsufficientGeometry);
     }
 

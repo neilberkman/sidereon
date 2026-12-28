@@ -63,6 +63,34 @@ fn assert_bits(case: &str, stage: &str, actual: &[Vec<f64>], expected: &[Vec<f64
     }
 }
 
+struct UnitSigma;
+
+impl ProtectionModel for UnitSigma {
+    fn sigma_int_m(&self, _row: &ProtectionRow) -> Result<f64, AraimError> {
+        Ok(1.0)
+    }
+
+    fn sigma_acc_m(&self, _row: &ProtectionRow) -> Result<f64, AraimError> {
+        Ok(1.0)
+    }
+}
+
+#[test]
+fn a_satellite_named_twice_is_refused() {
+    let doc: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/sbas_protection_netlib.json"
+    ))
+    .expect("fixture");
+    let mut geometry = geometry(&doc["ordinary"][0]["inputs"]);
+    let k = SbasKMultipliers::PRECISION_APPROACH;
+    sbas_protection_levels(&geometry, &UnitSigma, k).expect("protection levels");
+    geometry.rows.push(geometry.rows[0]);
+    assert_eq!(
+        sbas_protection_levels(&geometry, &UnitSigma, k),
+        Err(SbasPlError::InsufficientGeometry)
+    );
+}
+
 #[test]
 fn every_stage_matches_the_netlib_reference() {
     let doc: Value = serde_json::from_str(include_str!(

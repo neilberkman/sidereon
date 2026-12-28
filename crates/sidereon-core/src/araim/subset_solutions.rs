@@ -1392,6 +1392,12 @@ fn add_variance<T: Arithmetic>(total: &mut [T; 3], gain: &[T; 3], variance: &T) 
 /// Validate geometry dimensions, receiver geodetic coordinates, unit
 /// line-of-sight vectors, elevation bounds, satellite/constellation tagging,
 /// and clock-system uniqueness before ISM evaluation.
+/// Whether two rows of `geometry` are of one satellite.
+pub(crate) fn names_a_satellite_twice(geometry: &AraimGeometry) -> bool {
+    let mut seen = BTreeSet::new();
+    !geometry.rows.iter().all(|row| seen.insert(row.id))
+}
+
 pub(crate) fn validate_geometry(geometry: &AraimGeometry) -> Result<(), AraimError> {
     if geometry.clock_systems.is_empty() {
         return Err(AraimError::InsufficientGeometry);
