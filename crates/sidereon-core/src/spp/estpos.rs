@@ -442,7 +442,7 @@ fn ionosphere(
     let carrier_hz = placed.carrier_hz;
     let model = match config.atmosphere {
         Atmosphere::Rtklib => SppIonosphere::Klobuchar(inputs.klobuchar),
-        Atmosphere::Inputs(_) => ionosphere_for(sat.system, inputs),
+        Atmosphere::Inputs(env) => ionosphere_for(sat.system, inputs, env.eph),
     };
     let on_carrier = |delay_m: f64, variance_m2: f64| -> Result<(f64, f64), RejectionReason> {
         if carrier_hz == 0.0 {

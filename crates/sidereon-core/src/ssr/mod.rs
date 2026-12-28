@@ -4539,6 +4539,14 @@ fn exact_symmetric_interval_fresh(
 }
 
 impl EphemerisSource for SsrCorrectedEphemeris<'_> {
+    fn beidou_klobuchar_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::spp::KlobucharCoeffs> {
+        self.broadcast
+            .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,
@@ -5352,6 +5360,14 @@ impl SsrCorrectedEphemerisOwned {
 }
 
 impl EphemerisSource for SsrCorrectedEphemerisOwned {
+    fn beidou_klobuchar_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::spp::KlobucharCoeffs> {
+        self.broadcast
+            .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,

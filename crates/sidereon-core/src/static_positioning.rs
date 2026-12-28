@@ -104,7 +104,8 @@ pub struct StaticEpoch {
     pub corrections: Corrections,
     /// Broadcast Klobuchar coefficients used when ionosphere correction is on.
     pub klobuchar: KlobucharCoeffs,
-    /// Optional BeiDou-specific Klobuchar coefficients.
+    /// Optional BeiDou-specific Klobuchar coefficients. With `None` they come from the
+    /// broadcast product, as in [`SolveInputs::beidou_klobuchar`].
     pub beidou_klobuchar: Option<KlobucharCoeffs>,
     /// Optional Galileo NeQuick-G coefficients, as in [`SolveInputs::galileo_nequick`].
     /// With ionosphere correction enabled, a supplied [`sbas_iono`](Self::sbas_iono)
@@ -1404,7 +1405,7 @@ fn static_lines_of_sight(
                 rx,
                 x[column],
                 p_meas,
-                ionosphere_for(sat.system, &epoch.inputs),
+                ionosphere_for(sat.system, &epoch.inputs, env.eph),
             ) {
                 Ok(m) => m,
                 Err(SatModelGap::MissingGroupDelay) => {

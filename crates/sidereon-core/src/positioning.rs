@@ -409,6 +409,17 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for RinexSppSource<'_, E> {
         self.ephemeris.beidou_spp_carrier_hz()
     }
 
+    /// The set of the broadcast context, as in RINEX assembly, or that of the
+    /// ephemeris.
+    fn beidou_klobuchar_at_gpst_j2000_s(&self, t_gpst_j2000_s: f64) -> Option<KlobucharCoeffs> {
+        self.broadcast
+            .and_then(|broadcast| broadcast.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s))
+            .or_else(|| {
+                self.ephemeris
+                    .beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+            })
+    }
+
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
         self.ephemeris.nequick_g_arithmetic()
     }

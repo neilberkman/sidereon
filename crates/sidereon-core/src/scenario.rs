@@ -1526,6 +1526,13 @@ impl<E: EphemerisSource + ?Sized> EphemerisSource for DeclaredScenarioSource<'_,
         self.source.beidou_spp_carrier_hz()
     }
 
+    fn beidou_klobuchar_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::spp::KlobucharCoeffs> {
+        self.source.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s)
+    }
+
     fn nequick_g_arithmetic(&self) -> crate::ionex::NequickGArithmetic {
         self.source.nequick_g_arithmetic()
     }
@@ -2333,6 +2340,25 @@ impl<E: EphemerisSource> EphemerisSource for SourceTranscript<'_, E> {
         hash_f64(&mut hash, carrier);
         self.store_hash(hash);
         carrier
+    }
+
+    /// Only coefficients the source has enter the digest, so a source without any keeps
+    /// its digest.
+    fn beidou_klobuchar_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::spp::KlobucharCoeffs> {
+        let coefficients = self.source.beidou_klobuchar_at_gpst_j2000_s(t_gpst_j2000_s);
+        if let Some(set) = coefficients {
+            let mut hash = self.hash.get();
+            hash_u64(&mut hash, 0x4244_535f_4b4c_4f42);
+            hash_f64(&mut hash, t_gpst_j2000_s);
+            for value in set.alpha.into_iter().chain(set.beta) {
+                hash_f64(&mut hash, value);
+            }
+            self.store_hash(hash);
+        }
+        coefficients
     }
 
     /// Only a choice other than the default enters the digest, so a source without one

@@ -257,6 +257,13 @@ impl<S: EphemerisSource + ?Sized> EphemerisSource for NequickGArithmeticSource<'
         EphemerisSource::beidou_spp_carrier_hz(self.source)
     }
 
+    fn beidou_klobuchar_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::spp::KlobucharCoeffs> {
+        EphemerisSource::beidou_klobuchar_at_gpst_j2000_s(self.source, t_gpst_j2000_s)
+    }
+
     fn nequick_g_arithmetic(&self) -> NequickGArithmetic {
         self.arithmetic
     }

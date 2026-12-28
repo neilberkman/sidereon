@@ -3543,6 +3543,18 @@ impl BroadcastStore {
 }
 
 impl EphemerisSource for BroadcastStore {
+    /// The set [`BroadcastStore::iono_corrections_at`] gives for the epoch.
+    fn beidou_klobuchar_at_gpst_j2000_s(
+        &self,
+        t_gpst_j2000_s: f64,
+    ) -> Option<crate::spp::KlobucharCoeffs> {
+        super::frames::beidou_klobuchar_in_effect(&self.iono, &self.iono_frames, t_gpst_j2000_s)
+            .map(|set| crate::spp::KlobucharCoeffs {
+                alpha: set.alpha,
+                beta: set.beta,
+            })
+    }
+
     fn beidou_spp_group_delay_s(
         &self,
         sat: GnssSatelliteId,
