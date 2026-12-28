@@ -4,16 +4,7 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
-## [4.15.0] - 2026-12-28
-
 ### Added
-
-- `positioning::EphemerisSource::beidou_klobuchar_at_gpst_j2000_s`: the BeiDou Klobuchar coefficients that the navigation product of a source states for a time. `None` by default. `BroadcastEphemeris` gives the set in effect at the time, and the SBAS- and SSR-corrected sources, `RinexSppSource` and `NequickGArithmeticSource` that of the product they hold. A source of your own that wraps a broadcast product has to pass the method on to get the same.
-- `astro::passes::PassError::sgp4_code`: the SGP4 error code with which SGP4 refused the elements of a pass search.
-- `interface/` in the published crate: test cases that the packages for C, Go, Python, WebAssembly and Elixir run through their own public functions, with the same inputs, defaults, refusals and bit-for-bit results as the engine. `interface/cases/CALLS.md` describes the calls.
-- `interface/features.tsv` lists the features of the crate with the public items that make up each of them and a digest that changes with the items, their fields, their variants and the fields of the variants. `interface/support.tsv` lists the public items that are no feature of their own. `scripts/interface-features.py --check` compares both with the sources.
-
-<!-- entries of 4.16.0 -->
 
 - `astro::passes::visible_from_constellation_outcomes` and `visible_from_satellites_outcomes`: one outcome per satellite, in input order: visible, below the mask (`None`) or a `PassError`.
 - `astro::coverage::visible_outcomes`: one outcome per satellite over one station of a look-angle grid. `station_coverage` gives a `StationCoverage` for each station: the number of visible satellites, the largest elevation, and the satellites without a look angle with their errors. `try_max_elevation` gives the largest elevation or the error of a cell.
@@ -45,16 +36,6 @@ All notable changes to `sidereon-core` are documented here.
 - `positioning::EphemerisSource::sbas_iono_grid_at_gpst_j2000_s` and `RinexSppAssemblySource::rinex_spp_sbas_iono_grid_at`: the SBAS ionosphere grid of a source for a time, `None` by default. The SBAS-corrected sources give the grid of their GEO while it is fresh. A source of your own that wraps another should pass both methods on.
 
 ### Changed
-
-- With the ionosphere corrected and `SolveInputs::beidou_klobuchar` or `StaticEpoch::beidou_klobuchar` at `None`, a solve over a broadcast product takes the BeiDou coefficients (`BDSA`/`BDSB`) of that product for BeiDou satellites, those in effect at reception. It took the GPS coefficients before. This holds for single, batch and static solves, for the broadcast solve of `solve_with_fallback`, for fault exclusion, and over SBAS- and SSR-corrected broadcast. A stated set is used as before, and without a set in the product BeiDou still takes the GPS coefficients. Inputs assembled from RINEX or RTCM already had the set. A GPS set stated as `beidou_klobuchar` goes into the BeiDou model and does not give the old result; the entry on that model below says how to correct BeiDou with the GPS set.
-- A Klobuchar set of eight zeros in a navigation file, in the header or a RINEX 4 `> ION` frame, counts as not transmitted, for GPS, BeiDou, QZSS and NavIC. The latest earlier frame with coefficients gives the set, then the header, and otherwise it is `None`. `iono_corrections`, `iono_corrections_at`, `parse_iono_corrections` and the `iono` of `rinex::qc::repair_nav_text` gave the zeros before, and inputs assembled from RINEX or RTCM passed them on, with which a solve took RTKLIB's coefficients of 2004. BeiDou now takes the GPS coefficients there, as with no set in the product. Example: GPS and BeiDou of a station in Denmark at 13:00 with a `BDSA`/`BDSB` set of zeros move by 0.56 m, to the position without that set. To use the coefficients of 2004, state `KlobucharCoeffs::GPS_2004_01_01`. Zeros in `GAL` stay as they are: the Galileo model has a default for them.
-- `astro::passes`: the pass searches that take an element set or a `Satellite` return an error for elements SGP4 refuses. They returned no passes. This is `PassError::InvalidInput` with the refused element as field, such as `element.eccentricity`, or with the field `elements` and the SGP4 error in the reason, for which `PassError::sgp4_code` gives the code. The same error answers a search in whose window SGP4 gives no state at all, as after a decay. In a batch the refused elements have their own error, and the other members keep their passes. To keep going without such a satellite, handle the error.
-- The `predict_passes` tool of `sidereon-cli` gives a satellite of the file whose elements SGP4 refuses an entry with `error` instead of `passes` and `pass_count`. It gave it an entry without passes.
-- A window that ends before it starts is an error in every search and sampled series. These returned an empty result: the pass searches (field `end_time`), `find_sun_elevation_crossings`, `find_moon_elevation_crossings`, `find_moon_transits`, `lunar_solar_eclipses`, `geometry::dop_series`, `visibility_series` and `passes` (field `window_j2000_s`), `ephemeris::sample` (field `stop_j2000_s`), and the comparisons of broadcast with precise orbits. Swap the ends if the order was not meant.
-- A window with equal ends is one instant everywhere: a search for events finds none, a sampled series has one sample. `astro::events::season::eclipse_seasons` refused it and now gives the season under way at that instant. `lunar_solar_eclipses` could return an eclipse whose maximum is at that instant, and now returns none.
-- `ephemeris::merge` refuses `MergeOptions::outlier_reject` with mean or median combination, with `Error::InvalidInput`. It had no effect there. Leave it at `None`, or choose `MergeCombine::Precedence`; mean and median leave out outliers by `position_tolerance_m` and `clock_tolerance_s`. Records of merges made before with both options are still read and verified.
-
-<!-- entries of 4.16.0 -->
 
 - `ephemeris::compare_position_series` refuses an epoch before the first or after the last record of the satellite with `Error::EpochOutOfRange`, as its documentation says. It compared with an extrapolated position without a sign of it. To compare there, state `Sp3InterpolationOptions::with_extrapolate(true)` on the source.
 - `geometry::visible`, `dop_at_epoch`, `dop_series`, `visibility_series`, `passes` and their `_with_limit` forms refuse a satellite named twice in the list they read, with `DopError::InvalidInput` for `satellites` and its name in the reason. It counted twice in the number of satellites and in the DOP. Name each satellite once.
@@ -126,10 +107,27 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Deprecated
 
-<!-- entries of 4.16.0 -->
-
 - `astro::coverage::max_elevation`: it can state no error, so it leaves a satellite that failed out without a sign of it. The result is as before. Use `try_max_elevation`, or `station_coverage` for the largest elevation of the other satellites with a list of those that failed.
 - `rinex::qc::repair_nav`: it can state no error, so it ignores options for observation files. The result is as before. Use `try_repair_nav`.
+
+## [4.15.0] - 2026-12-28
+
+### Added
+
+- `positioning::EphemerisSource::beidou_klobuchar_at_gpst_j2000_s`: the BeiDou Klobuchar coefficients that the navigation product of a source states for a time. `None` by default. `BroadcastEphemeris` gives the set in effect at the time, and the SBAS- and SSR-corrected sources, `RinexSppSource` and `NequickGArithmeticSource` that of the product they hold. A source of your own that wraps a broadcast product has to pass the method on to get the same.
+- `astro::passes::PassError::sgp4_code`: the SGP4 error code with which SGP4 refused the elements of a pass search.
+- `interface/` in the published crate: test cases that the packages for C, Go, Python, WebAssembly and Elixir run through their own public functions, with the same inputs, defaults, refusals and bit-for-bit results as the engine. `interface/cases/CALLS.md` describes the calls.
+- `interface/features.tsv` lists the features of the crate with the public items that make up each of them and a digest that changes with the items, their fields, their variants and the fields of the variants. `interface/support.tsv` lists the public items that are no feature of their own. `scripts/interface-features.py --check` compares both with the sources.
+
+### Changed
+
+- With the ionosphere corrected and `SolveInputs::beidou_klobuchar` or `StaticEpoch::beidou_klobuchar` at `None`, a solve over a broadcast product takes the BeiDou coefficients (`BDSA`/`BDSB`) of that product for BeiDou satellites, those in effect at reception. It took the GPS coefficients before. This holds for single, batch and static solves, for the broadcast solve of `solve_with_fallback`, for fault exclusion, and over SBAS- and SSR-corrected broadcast. A stated set is used as before, and without a set in the product BeiDou still takes the GPS coefficients. Inputs assembled from RINEX or RTCM already had the set. Example: GPS and BeiDou pseudoranges near Prague on 2020-06-24 at 12:00, made with the delays of both sets, gave a position 0.037 m off the true one, and now less than 0.001 m. To get the old result, state the GPS coefficients: `beidou_klobuchar: Some(klobuchar)`.
+- A Klobuchar set of eight zeros in a navigation file, in the header or a RINEX 4 `> ION` frame, counts as not transmitted, for GPS, BeiDou, QZSS and NavIC. The latest earlier frame with coefficients gives the set, then the header, and otherwise it is `None`. `iono_corrections`, `iono_corrections_at`, `parse_iono_corrections` and the `iono` of `rinex::qc::repair_nav_text` gave the zeros before, and inputs assembled from RINEX or RTCM passed them on, with which a solve takes RTKLIB's coefficients of 2004. BeiDou now takes the GPS coefficients there, as with no set in the product. Example: GPS and BeiDou of a station in Denmark at 13:00 with a `BDSA`/`BDSB` set of zeros move by 0.56 m, to the position without that set. To get the old result, state the zeros: `beidou_klobuchar: Some(KlobucharCoeffs { alpha: [0.0; 4], beta: [0.0; 4] })`. Zeros in `GAL` stay as they are: the Galileo model has a default for them.
+- `astro::passes`: the pass searches that take an element set or a `Satellite` return an error for elements SGP4 refuses. They returned no passes. This is `PassError::InvalidInput` with the refused element as field, such as `element.eccentricity`, or with the field `elements` and the SGP4 error in the reason, for which `PassError::sgp4_code` gives the code. The same error answers a search in whose window SGP4 gives no state at all, as after a decay. In a batch the refused elements have their own error, and the other members keep their passes. To keep going without such a satellite, handle the error.
+- The `predict_passes` tool of `sidereon-cli` gives a satellite of the file whose elements SGP4 refuses an entry with `error` instead of `passes` and `pass_count`. It gave it an entry without passes.
+- A window that ends before it starts is an error in every search and sampled series. These returned an empty result: the pass searches (field `end_time`), `find_sun_elevation_crossings`, `find_moon_elevation_crossings`, `find_moon_transits`, `lunar_solar_eclipses`, `geometry::dop_series`, `visibility_series` and `passes` (field `window_j2000_s`), `ephemeris::sample` (field `stop_j2000_s`), and the comparisons of broadcast with precise orbits. Swap the ends if the order was not meant.
+- A window with equal ends is one instant everywhere: a search for events finds none, a sampled series has one sample. `astro::events::season::eclipse_seasons` refused it and now gives the season under way at that instant. `lunar_solar_eclipses` could return an eclipse whose maximum is at that instant, and now returns none.
+- `ephemeris::merge` refuses `MergeOptions::outlier_reject` with mean or median combination, with `Error::InvalidInput`. It had no effect there. Leave it at `None`, or choose `MergeCombine::Precedence`; mean and median leave out outliers by `position_tolerance_m` and `clock_tolerance_s`. Records of merges made before with both options are still read and verified.
 
 ## [4.14.0] - 2026-12-27
 
