@@ -684,3 +684,42 @@ fn klobuchar_far_epochs_keep_the_time_of_week_of_a_held_epoch() {
         assert!(far_delay.is_finite() && far_delay > 0.0);
     }
 }
+
+/// One instant has one delay, whatever time scale states it: the model takes GPS time.
+#[test]
+fn the_delay_does_not_depend_on_the_time_scale() {
+    use crate::astro::time::model::{Instant, JulianDateSplit, TimeScale};
+    let receiver = crate::frame::Wgs84Geodetic::new(0.4, 1.0, 0.0).expect("receiver");
+    let params = super::super::KlobucharParams {
+        alpha: [2.0e-8, 0.0, 0.0, 0.0],
+        beta: [9.0e4, 0.0, 0.0, 0.0],
+    };
+    let l1 = crate::constants::F_L1_HZ;
+    let delay = |scale, second_of_day: f64| {
+        let split = JulianDateSplit::new(2_459_215.5, second_of_day / 86_400.0).expect("date");
+        let epoch = Instant::from_julian_date(scale, split);
+        let direct = super::super::klobuchar(&params, receiver, 0.7, 0.5, epoch, l1);
+        let model = super::super::IonoModel::Klobuchar(params);
+        let dispatched = super::super::ionosphere_delay(receiver, 0.7, 0.5, epoch, l1, &model);
+        assert_eq!(direct, dispatched);
+        direct.expect("a delay")
+    };
+    // 2021-01-01 07:00:05 GPST is 06:59:47 UTC.
+    let of = |hour: f64, minute: f64, second: f64| hour * 3600.0 + minute * 60.0 + second;
+    let expected = delay(TimeScale::Gpst, of(7.0, 0.0, 5.0));
+    for (scale, second_of_day) in [
+        (TimeScale::Gst, of(7.0, 0.0, 5.0)),
+        (TimeScale::Qzsst, of(7.0, 0.0, 5.0)),
+        (TimeScale::Utc, of(6.0, 59.0, 47.0)),
+        (TimeScale::Glonasst, of(9.0, 59.0, 47.0)),
+        (TimeScale::Bdt, of(6.0, 59.0, 51.0)),
+        (TimeScale::Tai, of(7.0, 0.0, 24.0)),
+        (TimeScale::Tt, of(7.0, 0.0, 56.184)),
+    ] {
+        let found = delay(scale, second_of_day);
+        assert!((found - expected).abs() < 1.0e-9, "{scale:?}: {found}");
+    }
+    // The same label in UTC is another instant.
+    let label = delay(TimeScale::Utc, of(7.0, 0.0, 5.0));
+    assert!((label - expected).abs() > 1.0e-4, "{label}");
+}

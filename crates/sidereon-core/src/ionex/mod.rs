@@ -1089,9 +1089,10 @@ pub enum IonoModel {
 /// For [`IonoModel::Klobuchar`], eight zero coefficients select RTKLIB's
 /// built-in 2004-01-01 coefficients.
 ///
-/// The compact Galileo formula takes the second of day and fractional day of
-/// year in Galileo System Time, to which an instant in another scale is converted:
-/// one physical instant has one delay, whatever scale states it.
+/// The Klobuchar model takes GPS time, the compact Galileo formula the second of
+/// day and fractional day of year in Galileo System Time. An instant in another
+/// scale is converted: one physical instant has one delay, whatever scale states
+/// it.
 ///
 /// ```
 /// use sidereon_core::astro::time::{Instant, JulianDateSplit, TimeScale};
@@ -1138,7 +1139,7 @@ pub fn ionosphere_delay(
             frequency_hz,
         ),
         IonoModel::GalileoNequickG(coeffs) => {
-            let epoch = galileo_system_time(epoch)?;
+            let epoch = system_time(epoch, TimeScale::Gst)?;
             galileo_nequick_g_native(
                 coeffs,
                 GalileoNequickEval {
@@ -1160,7 +1161,8 @@ pub fn ionosphere_delay(
 /// the broadcast model can be used directly. The model is RTKLIB `ionmodel`: the
 /// receiver geodetic latitude/longitude and the satellite azimuth/elevation are
 /// taken in radians, and the time argument is the GPS seconds of week RTKLIB
-/// `time2gpst` forms from `epoch`, held as whole seconds and a fraction. An epoch
+/// `time2gpst` forms from `epoch` in GPS time, held as whole seconds and a
+/// fraction. An epoch in another scale is converted to GPS time first. An epoch
 /// too far from J2000 for RTKLIB's whole seconds takes the same remainder of its
 /// exact whole seconds since the GPS origin by one week, plus the fraction. The delay
 /// is zero for an elevation of zero or a receiver more than 1 km below the
@@ -1179,8 +1181,8 @@ pub fn ionosphere_delay(
 /// Use [`klobuchar_native`] when the angles and GPS second-of-day are already
 /// available in degrees and seconds.
 ///
-/// A UTC or GLONASST `:60` label takes the second of day and day of year of the
-/// same fraction of the second after it.
+/// A UTC or GLONASST `:60` label takes the time of the same fraction of the second
+/// after it.
 pub fn klobuchar(
     params: &KlobucharParams,
     receiver: Wgs84Geodetic,
@@ -1196,7 +1198,8 @@ pub fn klobuchar(
     validate_instant(epoch)?;
     validate_klobuchar_params(params)?;
     validate_frequency(frequency_hz)?;
-    let gps_tow_s = crate::astro::time::gps_time_of_week_of_instant(civil_clock_instant(epoch))
+    let gps_time = system_time(epoch, TimeScale::Gpst)?;
+    let gps_tow_s = crate::astro::time::gps_time_of_week_of_instant(gps_time)
         .ok_or_else(|| invalid_input("epoch", "not finite"))?;
 
     let delay_m = klobuchar_unchecked(
@@ -2060,8 +2063,9 @@ fn invalid_input(field: &'static str, reason: &'static str) -> Error {
     Error::InvalidInput(format!("{field} {reason}"))
 }
 
-/// `epoch` in Galileo System Time.
-fn galileo_system_time(epoch: Instant) -> Result<Instant> {
+/// `epoch` in `target`, which is GPS time or Galileo System Time. The two and QZSS
+/// time have the same labels, so an epoch in one of them is returned as it is.
+fn system_time(epoch: Instant, target: TimeScale) -> Result<Instant> {
     use crate::astro::time::scales::{timescale_offset_at_s, tt_minus_coordinate_seconds_at_jd};
 
     let epoch = civil_clock_instant(epoch);
@@ -2077,17 +2081,26 @@ fn galileo_system_time(epoch: Instant) -> Result<Instant> {
         scale => (scale, 0.0, label_jd),
     };
     let offset_s = coordinate_s
-        + timescale_offset_at_s(scale, TimeScale::Gst, utc_jd)
-            .map_err(|_| invalid_input("epoch", "no Galileo System Time"))?;
+        + timescale_offset_at_s(scale, target, utc_jd)
+            .map_err(|_| invalid_input("epoch", "no time in the scale of the model"))?;
     match epoch.stated() {
         StatedEpoch::Nanos(nanos) => Ok(Instant::from_nanos(
-            TimeScale::Gst,
+            target,
             nanos + (offset_s * 1.0e9).round() as i128,
         )),
-        StatedEpoch::Split(split) => Ok(Instant::from_julian_date(
-            TimeScale::Gst,
-            advance_split(split, offset_s),
-        )),
+        StatedEpoch::Split(split) => {
+            // The same whole days and rest for every split of one time.
+            let (sum, rest) = two_sum(split.jd_whole, split.fraction);
+            let jd_whole = libm::floor(sum);
+            let start = JulianDateSplit {
+                jd_whole,
+                fraction: (sum - jd_whole) + rest,
+            };
+            Ok(Instant::from_julian_date(
+                target,
+                advance_split(start, offset_s),
+            ))
+        }
         StatedEpoch::LeapSecond(_) => Err(invalid_input("epoch", "a leap second")),
     }
 }
