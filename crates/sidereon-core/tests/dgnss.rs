@@ -18,6 +18,7 @@ use sidereon_core::positioning::{
 };
 use sidereon_core::quality::{SolutionValidationError, SolutionValidationOptions};
 use sidereon_core::{GnssSatelliteId, GnssSystem};
+use std::collections::BTreeMap;
 
 const GOLDEN: &str = include_str!("fixtures/sidereon_gnss_application_golden.json");
 const T_RX_J2000_S: f64 = 646_272_000.0;
@@ -491,6 +492,32 @@ fn apply_corrections_preserves_application_regression_bits() {
         apply_corrections(&observations(&lock["rover_observations"]), &corrections).unwrap();
     assert_corrected_rows(&actual.corrected, &observations(&lock["corrected_rover"]));
     assert!(actual.dropped.is_empty());
+}
+
+#[test]
+fn corrections_belong_to_satellites_not_to_their_text() {
+    let corrections = BTreeMap::from([
+        ("G05".to_string(), 1.0),
+        ("E1".to_string(), 2.0),
+        ("base".to_string(), 3.0),
+    ]);
+    let rover =
+        ["G5", "E01", "base", "BASE", "G06"].map(|token| CodeObservation::new(token, 2.0e7));
+    let applied = apply_corrections(&rover, &corrections).unwrap();
+    let corrected: Vec<_> = applied
+        .corrected
+        .iter()
+        .map(|row| (row.satellite_id.as_str(), row.pseudorange_m))
+        .collect();
+    assert_eq!(
+        corrected,
+        [
+            ("G5", 2.0e7 - 1.0),
+            ("E01", 2.0e7 - 2.0),
+            ("base", 2.0e7 - 3.0)
+        ]
+    );
+    assert_eq!(applied.dropped, ["BASE", "G06"]);
 }
 
 #[test]
