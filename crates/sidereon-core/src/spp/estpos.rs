@@ -504,20 +504,9 @@ fn ionosphere(
             Ok((delay, variance))
         }
         _ => {
-            let (coefficients, reference_hz) = model
-                .klobuchar_at(geo)
+            let (delay, reference_hz) = model
+                .klobuchar_delay_m(geo, azel[0], azel[1], config.gps_time_of_week_s)
                 .ok_or(RejectionReason::NoEphemeris)?;
-            let delay = crate::ionex::klobuchar_unchecked(
-                &crate::ionex::KlobucharParams {
-                    alpha: coefficients.alpha,
-                    beta: coefficients.beta,
-                },
-                geo,
-                azel[0],
-                azel[1],
-                config.gps_time_of_week_s,
-                F_L1_HZ,
-            );
             from_carrier(
                 reference_hz,
                 delay,

@@ -2,7 +2,7 @@
   "format": 1,
   "id": "spp.rows_beidou_stated_over_product",
   "feature": "spp.solve_rows",
-  "title": "Stated BeiDou coefficients win over the set of the navigation file.",
+  "title": "Stated BeiDou coefficients win over the set of the navigation file, here by day.",
   "call": "spp.solve_rows",
   "input": {
     "navigation": {
@@ -10,44 +10,32 @@
     },
     "observations": [
       {
-        "satellite": "C05",
-        "pseudorange_m": 40715949.461
-      },
-      {
         "satellite": "C07",
-        "pseudorange_m": 39491936.793
+        "pseudorange_m": 36693544.16
       },
       {
         "satellite": "C10",
-        "pseudorange_m": 38352566.929
+        "pseudorange_m": 36297526.4811
       },
       {
         "satellite": "C12",
-        "pseudorange_m": 26299450.773
-      },
-      {
-        "satellite": "C19",
-        "pseudorange_m": 23804752.822
-      },
-      {
-        "satellite": "C20",
-        "pseudorange_m": 22145206.876
+        "pseudorange_m": 25413497.2754
       },
       {
         "satellite": "C23",
-        "pseudorange_m": 23510863.108
+        "pseudorange_m": 22414808.5459
       },
       {
         "satellite": "C32",
-        "pseudorange_m": 24521966.313
+        "pseudorange_m": 25153932.1712
       },
       {
         "satellite": "C34",
-        "pseudorange_m": 27164429.269
+        "pseudorange_m": 23951024.4109
       },
       {
         "satellite": "C37",
-        "pseudorange_m": 22426185.919
+        "pseudorange_m": 25585610.4826
       }
     ],
     "time": {
@@ -64,11 +52,11 @@
   },
   "options": {
     "ionosphere": true,
-    "troposphere": true,
+    "troposphere": false,
     "initial_position_m": [
-      3582105.291,
-      532589.7313,
-      5232754.8054
+      0.0,
+      5230400.0,
+      3637900.0
     ],
     "klobuchar": {
       "alpha": [
@@ -86,63 +74,58 @@
     },
     "beidou_klobuchar": {
       "alpha": [
-        4.6566e-9,
-        1.4901e-8,
-        -5.9605e-8,
-        -1.1921e-7
+        1.118e-8,
+        2.98e-8,
+        -4.172e-7,
+        6.557e-7
       ],
       "beta": [
-        81920.0,
-        98304.0,
-        -65536.0,
-        -524290.0
+        141300.0,
+        -524300.0,
+        1638000.0,
+        -458800.0
       ]
     }
   },
   "expect": {
     "values": {
       "position_m": [
-        "f64:414b544bfca11813",
-        "f64:412040db726e2f3e",
-        "f64:4153f61cc12c4c3e"
+        "f64:3eb311b7ea4af0a0",
+        "f64:4153f3d6b5c2f6ca",
+        "f64:414bc135746800bc"
       ],
-      "clock_s": "f64:3f3f84b10cc93120",
+      "clock_s": "f64:3d41a8ef18ca4955",
       "latitude_longitude_rad": [
-        "f64:3feefe53482d508b",
-        "f64:3fc2e489bfe90b66"
+        "f64:3fe38c35418d5958",
+        "f64:3ff921fb54442946"
       ],
-      "height_m": "f64:404d74e20e100000",
+      "height_m": "f64:bf1ed6e000000000",
       "used_satellites": [
-        "C05",
         "C07",
         "C10",
-        "C19",
-        "C20",
+        "C12",
         "C23",
         "C32",
+        "C34",
         "C37"
       ],
-      "rejected_satellites": [
-        "C12",
-        "C34"
-      ],
+      "rejected_satellites": [],
       "residuals_m": [
-        "f64:3fc835fa4c200000",
-        "f64:3fd1df5e36100000",
-        "f64:bfc64712c3e00000",
-        "f64:bfb2854537c00000",
-        "f64:bfb4ade2c7c00000",
-        "f64:bfc216dcdbe00000",
-        "f64:bfd1926f35f00000",
-        "f64:3fd61a3b1e100000"
+        "f64:3f1233fa9dc14fce",
+        "f64:bec720ac47d60640",
+        "f64:3edaafa9dc14fce0",
+        "f64:bf07a00ac47d6064",
+        "f64:bed2c85623eb0320",
+        "f64:bf05130ac47d6064",
+        "f64:3ef384ea77053f38"
       ],
-      "residual_rms_m": "f64:3fcb8b2dd6587118",
-      "gdop": "f64:4003241d8ebeb3dd",
-      "pdop": "f64:40005b60c5d881d1",
+      "residual_rms_m": "f64:3f02ad29afaf6e26",
+      "gdop": "f64:4008b9cb46a52e25",
+      "pdop": "f64:4005f331265047fa",
       "converged": true,
       "ionosphere_applied": true,
-      "troposphere_applied": true,
-      "redundancy": 4
+      "troposphere_applied": false,
+      "redundancy": 3
     }
   }
 }

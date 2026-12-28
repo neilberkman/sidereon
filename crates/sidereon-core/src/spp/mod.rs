@@ -129,7 +129,7 @@ use crate::frame::{ItrfPositionM, Wgs84Geodetic};
 use crate::frequencies;
 use crate::id::{GnssSatelliteId, GnssSystem};
 pub use crate::ionex::GalileoNequickCoeffs;
-use crate::ionex::{klobuchar_unchecked, KlobucharParams, NequickGArithmetic, NequickGRayEval};
+use crate::ionex::{NequickGArithmetic, NequickGRayEval};
 use crate::observables::ObservableEphemerisSource;
 use crate::quality::{
     validate_receiver_solution, SolutionValidationError, SolutionValidationOptions,
@@ -966,9 +966,10 @@ pub struct SolveInputs {
     pub klobuchar: KlobucharCoeffs,
     /// Optional BeiDou-specific Klobuchar coefficients (the broadcast `BDSA`/
     /// `BDSB` set). When present, BeiDou satellites use these instead of
-    /// [`klobuchar`](Self::klobuchar). They feed the same model, and the delay is that
-    /// on B1I (BDS-SIS-ICD-B1I-3.0, 5.2.4.7); it is scaled from there to the carrier
-    /// of the code, where the delay of `klobuchar` is scaled from L1.
+    /// [`klobuchar`](Self::klobuchar). They feed the model of BDS-SIS-ICD-B1I-3.0,
+    /// 5.2.4.7, which has its own geometry and gives the delay on B1I; it is scaled
+    /// from there to the carrier of the code, where the delay of `klobuchar` is scaled
+    /// from L1. A GPS set stated here is evaluated as a BeiDou set.
     ///
     /// With `None` or eight zeros, a solve over a broadcast product, corrected by SBAS or
     /// SSR or not, uses the set that product states for the receive epoch
@@ -1534,6 +1535,10 @@ pub enum GalileoIonosphereModel {
     NequickGFast,
     /// [`Self::NequickG`] in an epoch with `GAL` coefficients of the navigation product
     /// in effect, and the GPS Klobuchar delay in one without.
+    ///
+    /// NeQuick-G takes most of the time of a solve: about 4 ms for one epoch with 7
+    /// Galileo satellites, against 0.1 ms with the GPS set. [`Self::GpsKlobuchar`] states
+    /// that set, and [`Self::NequickGFast`] takes about a fifth less time.
     #[default]
     Broadcast,
 }
@@ -2345,25 +2350,19 @@ fn sat_model_checked_with_memos(
             SppIonosphere::SbasGrid(grid) => grid
                 .slant_delay_m(g.geodetic, g.el_rad, g.az_rad, freq_hz)
                 .ok_or(SatModelGap::Other)?,
-            // RTKLIB `ionmodel` at the receiver's geodetic position and the radian
-            // look angles, at the GPS seconds of week of the receive epoch, on the
-            // carrier the set is for, carried to the satellite's by `(f_set / f)²`, as
-            // `rescode` carries it from L1.
+            // RTKLIB `ionmodel`, or the BeiDou model for its set, at the receiver's
+            // geodetic position and the radian look angles, at the GPS seconds of week
+            // of the receive epoch, on the carrier the set is for, carried to the
+            // satellite's by `(f_set / f)²`, as `rescode` carries it from L1.
             _ => {
-                let (klobuchar, reference_hz) = ionosphere
-                    .klobuchar_at(g.geodetic)
+                let (reference_m, reference_hz) = ionosphere
+                    .klobuchar_delay_m(
+                        g.geodetic,
+                        g.az_rad,
+                        g.el_rad,
+                        receive_gps_time_of_week_s(env),
+                    )
                     .ok_or(SatModelGap::Other)?;
-                let reference_m = klobuchar_unchecked(
-                    &KlobucharParams {
-                        alpha: klobuchar.alpha,
-                        beta: klobuchar.beta,
-                    },
-                    g.geodetic,
-                    g.az_rad,
-                    g.el_rad,
-                    receive_gps_time_of_week_s(env),
-                    F_L1_HZ,
-                );
                 klobuchar_reference = Some((reference_m, reference_hz));
                 let ratio = reference_hz / freq_hz;
                 reference_m * (ratio * ratio)
