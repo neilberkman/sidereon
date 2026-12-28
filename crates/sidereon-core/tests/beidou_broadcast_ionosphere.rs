@@ -307,3 +307,64 @@ fn a_solve_without_the_ionosphere_ignores_the_product_set() {
         position(&solve(&without, &inputs, false).unwrap())
     );
 }
+
+/// Eight zeros in the file are no set: BeiDou takes the GPS coefficients, as over a
+/// file without the lines, and not the set of 2004 a Klobuchar model puts for zeros.
+#[test]
+fn a_set_of_zeros_in_the_product_counts_as_none() {
+    let text = fixture("nav/ESBC00DNK_R_20201770000_01D_MN.rnx");
+    let first = text.find("GPSA ").expect("GPSA line");
+    let zeros = ["BDSA", "BDSB"].map(|label| {
+        let row = format!("{label}   0.0000e+00  0.0000e+00  0.0000e+00  0.0000e+00");
+        format!("{row:<60}IONOSPHERIC CORR\n")
+    });
+    let zero_text = format!("{}{}{}", &text[..first], zeros.concat(), &text[first..]);
+    let [without, zero] =
+        [text, zero_text].map(|text| BroadcastEphemeris::from_nav(&text).expect("navigation file"));
+    // At midnight every set gives the same delay. The second of day moves only the
+    // ionosphere, here to the middle of the day.
+    let inputs = SolveInputs {
+        t_rx_second_of_day_s: 46_800.0,
+        ..epoch(&zero)
+    };
+    let single = |product: &BroadcastEphemeris, inputs: &SolveInputs| {
+        position(&solve(product, inputs, false).unwrap())
+    };
+    let expected = single(&without, &inputs);
+    assert_eq!(single(&zero, &inputs), expected);
+    assert_eq!(
+        single(&zero, &stating(&inputs, Some(inputs.klobuchar))),
+        expected
+    );
+    // A stated set of zeros is stated: the set of 2004.
+    let set_of_2004 = KlobucharCoeffs {
+        alpha: [0.0; 4],
+        beta: [0.0; 4],
+    };
+    let old = single(&zero, &stating(&inputs, Some(set_of_2004)));
+    let moved = (0..3)
+        .map(|i| (old[i] - expected[i]) * (old[i] - expected[i]))
+        .sum::<f64>();
+    assert!((moved.sqrt() - 0.56).abs() < 0.01, "{} m", moved.sqrt());
+
+    let epochs = [
+        StaticEpoch::from_solve_inputs(inputs.clone()),
+        StaticEpoch::from_solve_inputs(inputs.clone()),
+    ];
+    let options = StaticSolveOptions::from_solve_inputs(&inputs, false);
+    assert_eq!(
+        solve_static(&zero, &epochs, options).unwrap().position,
+        solve_static(&without, &epochs, options).unwrap().position
+    );
+
+    // Rows assembled from a RINEX file carry no BeiDou set either.
+    let observations =
+        ObservationFile::parse(&fixture("obs/ESBC00DNK_R_20201770000_01D_30S_MO_trim.rnx"))
+            .expect("observation file");
+    let options = RinexSppOptions::new(
+        SignalPolicy::default_for(observations.header().version).expect("signals"),
+    );
+    for assembled in spp_inputs_from_rinex_obs(&observations, &zero, &options).expect("epochs") {
+        assert_eq!(assembled.inputs.beidou_klobuchar, None);
+    }
+}

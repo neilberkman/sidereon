@@ -60,8 +60,9 @@ pub struct NavHeader {
     pub program: Option<PgmRunByDate>,
     /// `COMMENT` texts (columns 1-60, trailing blanks removed), in order.
     pub comments: Vec<String>,
-    /// The ionosphere coefficient sets the rows form, as
-    /// [`crate::rinex_nav::parse_iono_corrections`] reads them from the header.
+    /// The ionosphere coefficient sets the rows form, zeros included
+    /// ([`crate::rinex_nav::parse_iono_corrections`] leaves a Klobuchar set of zeros
+    /// out).
     pub iono: IonoCorrections,
     /// Every ionosphere coefficient row, in order, including repeated labels.
     pub iono_rows: Vec<HeaderIonoRow>,

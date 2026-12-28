@@ -443,7 +443,7 @@ impl core::fmt::Display for IonexNodeGap {
     }
 }
 
-pub(crate) use klobuchar::klobuchar_unchecked;
+pub(crate) use klobuchar::{is_zero_klobuchar, klobuchar_unchecked};
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) use klobuchar::{klobuchar_coefficients, klobuchar_l1_components};
 pub(crate) use slant::pierce_point;

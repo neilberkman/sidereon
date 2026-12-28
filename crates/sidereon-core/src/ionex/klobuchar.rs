@@ -33,11 +33,17 @@ use crate::frame::Wgs84Geodetic;
 /// the ellipsoid, metres.
 pub(crate) const KLOBUCHAR_MIN_HEIGHT_M: f64 = -1.0e3;
 
-/// RTKLIB `ionmodel` uses `ion_default` (2004-01-01) when `norm(ion, 8)`
-/// is zero. The sum of nonnegative squares is zero exactly when each
-/// binary64 product is zero, including products that underflow.
+/// Whether RTKLIB `norm(ion, 8)` of the coefficients is zero. The sum of nonnegative
+/// squares is zero exactly when each binary64 product is zero, including products that
+/// underflow.
+pub(crate) fn is_zero_klobuchar(alpha: &[f64; 4], beta: &[f64; 4]) -> bool {
+    alpha.iter().chain(beta).all(|&v| v * v == 0.0)
+}
+
+/// RTKLIB `ionmodel` uses `ion_default` (2004-01-01) for a set of zeros
+/// ([`is_zero_klobuchar`]).
 pub(crate) fn klobuchar_coefficients(alpha: [f64; 4], beta: [f64; 4]) -> ([f64; 4], [f64; 4]) {
-    if alpha.iter().chain(&beta).all(|&v| v * v == 0.0) {
+    if is_zero_klobuchar(&alpha, &beta) {
         (
             [0.1118e-7, -0.7451e-8, -0.5961e-7, 0.1192e-6],
             [0.1167e6, -0.2294e6, -0.1311e6, 0.1049e7],
