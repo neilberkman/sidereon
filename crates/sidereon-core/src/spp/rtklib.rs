@@ -125,9 +125,11 @@ pub enum RtklibSppError {
 /// refused with [`RtklibSppError::InvalidInput`]. `beidou_klobuchar`, `galileo_nequick` and
 /// `glonass_channels` are not read either. An epoch assembled from files carries them, so
 /// they are accepted where they repeat what `source` states for `receive_epoch` and refused
-/// where they differ; [`GalileoNequickCoeffs::USE_GPS_KLOBUCHAR`] is accepted too, and a
-/// channel of a slot without a record in `source` changes nothing. Without the ionosphere
-/// correction its coefficients and grid are ignored. `troposphere_model` and `qzss_clock`
+/// where they differ. An epoch assembled over an SBAS-corrected source also carries the
+/// `sbas_iono` of that source and is refused: assemble it over the navigation product, or
+/// set `sbas_iono` to `None`. [`GalileoNequickCoeffs::USE_GPS_KLOBUCHAR`] is accepted for
+/// `galileo_nequick` too, and a channel of a slot without a record in `source` changes
+/// nothing. Without the ionosphere correction its coefficients and grid are ignored. `troposphere_model` and `qzss_clock`
 /// have no unstated value: the solve takes `tropmodel` and a separate QZSS clock whatever
 /// they state.
 ///
