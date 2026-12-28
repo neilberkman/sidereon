@@ -1026,17 +1026,27 @@ fn empty_and_reversed_pass_windows_preserve_ut1_validity() {
             .or(end.try_time_scales().unwrap().ut1_degraded);
         for mode in [ValidityMode::Strict, ValidityMode::Permissive] {
             let expected = match (mode, departure) {
+                _ if end < start => Err(PassError::InvalidInput {
+                    field: "end_time",
+                    reason: "before start_time",
+                }),
                 (ValidityMode::Strict, Some(reason)) => Err(PassError::Ut1OutsideCoverage(reason)),
                 _ => Ok(Validated {
                     value: Vec::new(),
                     degraded: departure,
                 }),
             };
+            // The window is looked at before the elements.
+            let refused = expected.clone().and(Err(PassError::InvalidInput {
+                field: "element.eccentricity",
+                reason: "out of range",
+            }));
+            let expected_rows = [&expected, &refused, &expected];
             let rows: Vec<_> = members
                 .iter()
                 .map(|e| find_passes_with_validity(e, station, start, end, find, opsmode, mode))
                 .collect();
-            assert_eq!(rows, vec![expected.clone(); members.len()]);
+            assert_eq!(rows, expected_rows.map(Clone::clone));
             assert_eq!(
                 find_passes_batch_serial_with_validity(
                     &members, station, start, end, find, opsmode, mode
@@ -1057,7 +1067,7 @@ fn empty_and_reversed_pass_windows_preserve_ut1_validity() {
                     expected
                 );
             }
-            for element in &members {
+            for (element, expected) in members.iter().zip(expected_rows) {
                 assert_eq!(
                     predict_passes_with_validity(
                         element, station, start, end, predict, opsmode, mode

@@ -275,36 +275,45 @@ fn pass_finders_visibility_and_tca_reject_far_post_decay_rebound() {
         assert!(sat.propagate_jd(jd_start).is_ok());
 
         // Pass finders (default orbital-period scan and fixed-step/adaptive scans).
-        assert!(predict_passes(
-            &elements,
-            station,
-            start,
-            end,
-            PassPredictionOptions::default()
-        )
-        .unwrap()
-        .is_empty());
+        assert_eq!(
+            predict_passes(
+                &elements,
+                station,
+                start,
+                end,
+                PassPredictionOptions::default()
+            )
+            .unwrap_err()
+            .sgp4_code(),
+            Some(6)
+        );
         let mut fixed_opts = PassPredictionOptions::default();
         fixed_opts.step_seconds = 60;
-        assert!(predict_passes(&elements, station, start, end, fixed_opts)
-            .unwrap()
-            .is_empty());
-        assert!(
-            find_passes(&elements, station, start, end, PassFinderOptions::default())
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            predict_passes(&elements, station, start, end, fixed_opts)
+                .unwrap_err()
+                .sgp4_code(),
+            Some(6)
         );
-        assert!(
+        assert_eq!(
+            find_passes(&elements, station, start, end, PassFinderOptions::default())
+                .unwrap_err()
+                .sgp4_code(),
+            Some(6)
+        );
+        assert_eq!(
             find_passes_for_satellite(&sat, station, start, end, PassFinderOptions::default())
-                .unwrap()
-                .is_empty()
+                .unwrap_err()
+                .sgp4_code(),
+            Some(6)
         );
         let mut tol_opts = PassFinderOptions::default();
         tol_opts.time_tolerance_seconds = 1.0;
-        assert!(
+        assert_eq!(
             find_passes_for_satellite(&sat, station, start, end, tol_opts)
-                .unwrap()
-                .is_empty()
+                .unwrap_err()
+                .sgp4_code(),
+            Some(6)
         );
 
         // Visibility helpers.
@@ -506,7 +515,7 @@ fn exact_passes_and_look_angles_reject_far_post_decay_rebound() {
         }
 
         // Exact pass finders (single, satellite, serial batch, parallel batch)
-        // emit no phantom passes from the rebound, matching microsecond find_passes.
+        // refuse the decayed satellite, matching microsecond find_passes.
         // Test default mask (0 deg), -89 deg (where any unrejected rebound is
         // above the mask), and positive time_tolerance_seconds.
         let mut low_mask_opts = PassFinderOptions::default();
@@ -515,50 +524,64 @@ fn exact_passes_and_look_angles_reject_far_post_decay_rebound() {
         tol_opts.time_tolerance_seconds = 1.0;
 
         for opts in [PassFinderOptions::default(), low_mask_opts, tol_opts] {
-            assert!(find_passes(&elements, station, start, end, opts)
-                .unwrap()
-                .is_empty());
-            assert!(find_exact_passes(&elements, station, start, end, opts)
-                .unwrap()
-                .is_empty());
-            assert!(find_exact_passes_with_opsmode(
-                &elements,
-                station,
-                start,
-                end,
-                opts,
-                Sgp4OpsMode::Improved,
-            )
-            .unwrap()
-            .is_empty());
-            assert!(find_exact_passes_with_validity(
-                &elements,
-                station,
-                start,
-                end,
-                opts,
-                Sgp4OpsMode::Improved,
-                ValidityMode::Strict,
-            )
-            .unwrap()
-            .value
-            .is_empty());
-            assert!(
-                find_exact_passes_for_satellite(&sat, station, start, end, opts)
-                    .unwrap()
-                    .is_empty()
+            assert_eq!(
+                find_passes(&elements, station, start, end, opts)
+                    .unwrap_err()
+                    .sgp4_code(),
+                Some(6)
             );
-            assert!(find_exact_passes_for_satellite_with_validity(
-                &sat,
-                station,
-                start,
-                end,
-                opts,
-                ValidityMode::Strict,
-            )
-            .unwrap()
-            .value
-            .is_empty());
+            assert_eq!(
+                find_exact_passes(&elements, station, start, end, opts)
+                    .unwrap_err()
+                    .sgp4_code(),
+                Some(6)
+            );
+            assert_eq!(
+                find_exact_passes_with_opsmode(
+                    &elements,
+                    station,
+                    start,
+                    end,
+                    opts,
+                    Sgp4OpsMode::Improved,
+                )
+                .unwrap_err()
+                .sgp4_code(),
+                Some(6)
+            );
+            assert_eq!(
+                find_exact_passes_with_validity(
+                    &elements,
+                    station,
+                    start,
+                    end,
+                    opts,
+                    Sgp4OpsMode::Improved,
+                    ValidityMode::Strict,
+                )
+                .unwrap_err()
+                .sgp4_code(),
+                Some(6)
+            );
+            assert_eq!(
+                find_exact_passes_for_satellite(&sat, station, start, end, opts)
+                    .unwrap_err()
+                    .sgp4_code(),
+                Some(6)
+            );
+            assert_eq!(
+                find_exact_passes_for_satellite_with_validity(
+                    &sat,
+                    station,
+                    start,
+                    end,
+                    opts,
+                    ValidityMode::Strict,
+                )
+                .unwrap_err()
+                .sgp4_code(),
+                Some(6)
+            );
 
             let with_iss = opts.time_tolerance_seconds == 0.0 && opts.elevation_mask_deg >= 0.0;
             let batch_elems: Vec<ElementSet> = if with_iss {
@@ -569,8 +592,8 @@ fn exact_passes_and_look_angles_reject_far_post_decay_rebound() {
             let legacy_batch_s = find_passes_batch_serial(&batch_elems, station, start, end, opts);
             let legacy_batch_p =
                 find_passes_batch_parallel(&batch_elems, station, start, end, opts);
-            assert!(legacy_batch_s[0].as_ref().unwrap().is_empty());
-            assert!(legacy_batch_p[0].as_ref().unwrap().is_empty());
+            assert_eq!(legacy_batch_s[0].as_ref().unwrap_err().sgp4_code(), Some(6));
+            assert_eq!(legacy_batch_p[0].as_ref().unwrap_err().sgp4_code(), Some(6));
 
             let exact_batch_s =
                 find_exact_passes_batch_serial(&batch_elems, station, start, end, opts);
@@ -611,12 +634,24 @@ fn exact_passes_and_look_angles_reject_far_post_decay_rebound() {
                 ValidityMode::Strict,
             );
 
-            assert!(exact_batch_s[0].as_ref().unwrap().is_empty());
-            assert!(exact_batch_s_op[0].as_ref().unwrap().is_empty());
-            assert!(exact_batch_s_v[0].as_ref().unwrap().value.is_empty());
-            assert!(exact_batch_p[0].as_ref().unwrap().is_empty());
-            assert!(exact_batch_p_op[0].as_ref().unwrap().is_empty());
-            assert!(exact_batch_p_v[0].as_ref().unwrap().value.is_empty());
+            assert_eq!(exact_batch_s[0].as_ref().unwrap_err().sgp4_code(), Some(6));
+            assert_eq!(
+                exact_batch_s_op[0].as_ref().unwrap_err().sgp4_code(),
+                Some(6)
+            );
+            assert_eq!(
+                exact_batch_s_v[0].as_ref().unwrap_err().sgp4_code(),
+                Some(6)
+            );
+            assert_eq!(exact_batch_p[0].as_ref().unwrap_err().sgp4_code(), Some(6));
+            assert_eq!(
+                exact_batch_p_op[0].as_ref().unwrap_err().sgp4_code(),
+                Some(6)
+            );
+            assert_eq!(
+                exact_batch_p_v[0].as_ref().unwrap_err().sgp4_code(),
+                Some(6)
+            );
 
             // Non-decayed ISS in the same batch still produces its passes.
             if with_iss {

@@ -4,8 +4,14 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `astro::passes::PassError::sgp4_code`: the SGP4 error code with which SGP4 refused the elements of a pass search.
+
 ### Changed
 
+- `astro::passes`: the pass searches that take an element set or a `Satellite` return an error for elements SGP4 refuses. They returned no passes. This is `PassError::InvalidInput` with the refused element as field, such as `element.eccentricity`, or with the field `elements` and the SGP4 error in the reason, for which `PassError::sgp4_code` gives the code. The same error answers a search in whose window SGP4 gives no state at all, as after a decay. In a batch the refused elements have their own error, and the other members keep their passes. To keep going without such a satellite, handle the error.
+- The `predict_passes` tool of `sidereon-cli` gives a satellite of the file whose elements SGP4 refuses an entry with `error` instead of `passes` and `pass_count`. It gave it an entry without passes.
 - A window that ends before it starts is an error in every search and sampled series. These returned an empty result: the pass searches (field `end_time`), `find_sun_elevation_crossings`, `find_moon_elevation_crossings`, `find_moon_transits`, `lunar_solar_eclipses`, `geometry::dop_series`, `visibility_series` and `passes` (field `window_j2000_s`), `ephemeris::sample` (field `stop_j2000_s`), and the comparisons of broadcast with precise orbits. Swap the ends if the order was not meant.
 - A window with equal ends is one instant everywhere: a search for events finds none, a sampled series has one sample. `astro::events::season::eclipse_seasons` refused it and now gives the season under way at that instant.
 - `ephemeris::merge` refuses `MergeOptions::outlier_reject` with mean or median combination, with `Error::InvalidInput`. It had no effect there. Leave it at `None`, or choose `MergeCombine::Precedence`; mean and median leave out outliers by `position_tolerance_m` and `clock_tolerance_s`. Records of merges made before with both options are still read and verified.
