@@ -12,6 +12,9 @@ All notable changes to `sidereon-core` are documented here.
 - `astro::passes::PassError::sgp4_code`: the SGP4 error code with which SGP4 refused the elements of a pass search.
 - `interface/` in the published crate: test cases that the packages for C, Go, Python, WebAssembly and Elixir run through their own public functions, with the same inputs, defaults, refusals and bit-for-bit results as the engine. `interface/cases/CALLS.md` describes the calls.
 - `interface/features.tsv` lists the features of the crate with the public items that make up each of them and a digest that changes with the items, their fields, their variants and the fields of the variants. `interface/support.tsv` lists the public items that are no feature of their own. `scripts/interface-features.py --check` compares both with the sources.
+
+<!-- entries of 4.16.0 -->
+
 - `astro::passes::visible_from_constellation_outcomes` and `visible_from_satellites_outcomes`: one outcome per satellite, in input order: visible, below the mask (`None`) or a `PassError`.
 - `astro::coverage::visible_outcomes`: one outcome per satellite over one station of a look-angle grid. `station_coverage` gives a `StationCoverage` for each station: the number of visible satellites, the largest elevation, and the satellites without a look angle with their errors. `try_max_elevation` gives the largest elevation or the error of a cell.
 - `orbit::sample_reduced_orbit_source_steps`: every step of the sampling window with its position, or the reason why it has none, as `ReducedOrbitSourceStep` and `ReducedOrbitSourceStepError`.
@@ -44,6 +47,9 @@ All notable changes to `sidereon-core` are documented here.
 - A window that ends before it starts is an error in every search and sampled series. These returned an empty result: the pass searches (field `end_time`), `find_sun_elevation_crossings`, `find_moon_elevation_crossings`, `find_moon_transits`, `lunar_solar_eclipses`, `geometry::dop_series`, `visibility_series` and `passes` (field `window_j2000_s`), `ephemeris::sample` (field `stop_j2000_s`), and the comparisons of broadcast with precise orbits. Swap the ends if the order was not meant.
 - A window with equal ends is one instant everywhere: a search for events finds none, a sampled series has one sample. `astro::events::season::eclipse_seasons` refused it and now gives the season under way at that instant. `lunar_solar_eclipses` could return an eclipse whose maximum is at that instant, and now returns none.
 - `ephemeris::merge` refuses `MergeOptions::outlier_reject` with mean or median combination, with `Error::InvalidInput`. It had no effect there. Leave it at `None`, or choose `MergeCombine::Precedence`; mean and median leave out outliers by `position_tolerance_m` and `clock_tolerance_s`. Records of merges made before with both options are still read and verified.
+
+<!-- entries of 4.16.0 -->
+
 - Options without an effect are refused where they are stated with a value other than the default. They were ignored. Leave them at their default:
   - `ephemeris::merge`: `MergePrecedenceScope::SatelliteArc` with mean or median combination (`Error::InvalidInput`). It applies to `MergeCombine::Precedence`. Records of merges made before with both are still read and verified.
   - `astro::events::season::gnss_turn_seasons`: `limit`, `earth` and `shadow_passes`; `season_geometry`: `limit`, `scan_step_s`, `time_tolerance_s` and `shadow_passes` (`SeasonError::InvalidInput`). The functions for a constellation use their options for both kinds of season and take all of them.
@@ -74,6 +80,8 @@ All notable changes to `sidereon-core` are documented here.
 - `rinex::navigation` reads the area of a QZSS ionosphere frame from the subtype of its marker (`WIDE` or `JAPN`, RINEX 4.02) or its region code (RINEX 4.01), and writes the subtype back. The subtype was lost.
 
 ### Deprecated
+
+<!-- entries of 4.16.0 -->
 
 - `astro::coverage::max_elevation`: it can state no error, so it leaves a satellite that failed out without a sign of it. The result is as before. Use `try_max_elevation`, or `station_coverage` for the largest elevation of the other satellites with a list of those that failed.
 - `rinex::qc::repair_nav`: it can state no error, so it ignores options for observation files. The result is as before. Use `try_repair_nav`.
