@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.16.0] - 2026-12-29
+
 ### Added
 
 - `astro::passes::visible_from_constellation_outcomes` and `visible_from_satellites_outcomes`: one outcome per satellite, in input order: visible, below the mask (`None`) or a `PassError`.
