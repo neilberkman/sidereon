@@ -4,6 +4,10 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- `locate_source` and `locate_source_with` are faster: with the linear loss about twice as fast for 5 sensors in two dimensions, and 5 to 12 times as fast for 8 to 16 sensors in three. `source_dop` and `source_crlb` for 8 sensors in two dimensions are 8 and 12 times as fast; in three dimensions they take as long as before. The rank test of `dop_from_design_rows` and `geometry_cofactor_from_design_rows` changed with them. The results are the same to the last bit.
+
 ## [4.16.0] - 2026-12-29
 
 ### Added

@@ -20,6 +20,16 @@ collision probability, SRTM HGT/DTED/terrain-store and product loading, SGP4
 catalog batch propagation, and 1-vs-N TCA screening. It has no wall-clock
 assertion.
 
+`cargo bench -p sidereon-core --bench source_localization` measures
+`locate_source_with` for arrays of 5, 8 and 16 sensors in two and three
+dimensions, with arrival times and with time differences, each without and with
+the influence of each sensor. Further cases, all in three dimensions with
+arrival times, have positions in map coordinates (8 and 16 sensors) and the
+Cauchy loss (8 sensors). One iteration solves 64 events. The heap allocations
+per event are printed before each case. The group `source_localization_parts`
+measures the closed-form start, `source_dop` and `source_crlb` alone. It has no
+wall-clock assertion.
+
 `hotpath.rs` measures the observable batch paths, the ARAIM snapshot solver
 (`Conservative`, `MaastAutomatic`, and `AddFirstPass` on the 10-satellite
 dual-constellation LPV-200 geometry, and `Conservative` with one more satellite
