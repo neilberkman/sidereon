@@ -2,30 +2,33 @@
 //! and, printed once per case, heap allocations per call.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use sidereon_core::source_localization::{
-    closed_form_initial_guess, locate_source_with, source_crlb, source_dop, Sensor,
-    SourceLocateConfig, SourceSolveMode,
+    closed_form_initial_guess, locate_source_batch_parallel, locate_source_batch_serial,
+    locate_source_with, source_crlb, source_dop, Sensor, SourceLocateConfig, SourceSolveMode,
 };
 use trust_region_least_squares::loss::Loss;
 
 struct Counting;
 
-static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// A counter for each thread: one shared by all would slow down the parallel cases.
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
 
 // SAFETY: every call goes to the system allocator unchanged.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
         System.alloc(layout)
     }
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         System.dealloc(pointer, layout)
     }
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
         System.realloc(pointer, layout, size)
     }
 }
@@ -137,9 +140,9 @@ fn solve(array: &Array, config: &SourceLocateConfig) -> usize {
 }
 
 fn allocations(run: impl FnOnce()) -> u64 {
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let before = ALLOCATIONS.get();
     run();
-    ALLOCATIONS.load(Ordering::Relaxed) - before
+    ALLOCATIONS.get() - before
 }
 
 const TOA: SourceSolveMode = SourceSolveMode::Toa;
@@ -218,5 +221,33 @@ fn bench_parts(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_locate, bench_parts);
+/// One element is one event of a batch of 1,024.
+fn bench_batch(c: &mut Criterion) {
+    let mut group = c.benchmark_group("source_localization_batch");
+    group.throughput(Throughput::Elements(1024));
+    for (dimension, count, influence) in
+        [(2, 5, false), (3, 8, false), (3, 16, false), (3, 16, true)]
+    {
+        let array = array(dimension, count, Frame::WholeMetres);
+        let events: Vec<&[f64]> = (0..1024)
+            .map(|i| array.events[i % EVENTS].as_slice())
+            .collect();
+        let config = config(TOA, influence);
+        let suffix = if influence { "_influence" } else { "" };
+        let shape = format!("toa{dimension}d_n{count}{suffix}");
+        group.bench_function(BenchmarkId::new("serial", &shape), |b| {
+            b.iter(|| {
+                locate_source_batch_serial(black_box(&array.sensors), &events, SPEED, &config)
+            })
+        });
+        group.bench_function(BenchmarkId::new("parallel", &shape), |b| {
+            b.iter(|| {
+                locate_source_batch_parallel(black_box(&array.sensors), &events, SPEED, &config)
+            })
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_locate, bench_parts, bench_batch);
 criterion_main!(benches);
