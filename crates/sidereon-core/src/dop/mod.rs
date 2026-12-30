@@ -1167,10 +1167,94 @@ fn exact_integer(value: f64) -> BigInt {
 }
 
 /// Whether the design rows with a positive weight have full column rank in
-/// exact arithmetic. Every binary64 entry is an integer multiple of the
-/// subnormal quantum, and fraction-free (Bareiss) elimination with row
-/// pivoting keeps every intermediate an exact integer minor.
+/// exact arithmetic.
 pub(crate) fn design_rows_have_full_rank(rows: &[Vec<f64>], weights: &[f64]) -> bool {
+    // Full rank modulo a prime proves full rank: a minor that is not zero there
+    // is not zero. Lower rank modulo the prime proves nothing.
+    design_rows_have_full_rank_modulo_prime(rows, weights)
+        || design_rows_have_full_rank_exact(rows, weights)
+}
+
+/// The Mersenne prime `2^61 - 1`.
+const RANK_PRIME: u64 = (1 << 61) - 1;
+
+/// `value` as an integer multiple of the subnormal quantum `2^-1074`, modulo
+/// [`RANK_PRIME`].
+fn rank_residue(value: f64) -> u64 {
+    let (significand, shift) = binary64_integer(value).unwrap_or_default();
+    // Modulo 2^61 - 1 a product with a power of two rotates the 61 bits.
+    let magnitude = significand.unsigned_abs();
+    let turn = shift % 61;
+    let residue = ((magnitude << turn) | (magnitude >> (61 - turn))) & RANK_PRIME;
+    if significand < 0 {
+        RANK_PRIME - residue
+    } else {
+        residue
+    }
+}
+
+/// `a * b - c * d` modulo [`RANK_PRIME`] for residues.
+fn rank_cross(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    let prime = u128::from(RANK_PRIME);
+    // Below 2^123: the square of the prime keeps the difference positive.
+    let value = u128::from(a) * u128::from(b) + prime * prime - u128::from(c) * u128::from(d);
+    let folded = (value & prime) + (value >> 61);
+    let folded = ((folded & prime) + (folded >> 61)) as u64;
+    if folded >= RANK_PRIME {
+        folded - RANK_PRIME
+    } else {
+        folded
+    }
+}
+
+/// Whether the design rows with a positive weight have full column rank modulo
+/// [`RANK_PRIME`]. The elimination ends with the row that completes the rank.
+fn design_rows_have_full_rank_modulo_prime(rows: &[Vec<f64>], weights: &[f64]) -> bool {
+    let p = rows.first().map_or(0, Vec::len);
+    if p == 0 {
+        return true;
+    }
+    // Row k of the echelon form starts in column k, or has a zero there while
+    // no row does.
+    let mut echelon = vec![0_u64; p * p];
+    let mut residues = vec![0_u64; p];
+    let mut rank = 0;
+    for (row, &weight) in rows.iter().zip(weights) {
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(weight > 0.0) {
+            continue;
+        }
+        for (residue, &value) in residues.iter_mut().zip(row) {
+            *residue = rank_residue(value);
+        }
+        for k in 0..p {
+            let lead = residues[k];
+            if lead == 0 {
+                continue;
+            }
+            let pivot_row = &mut echelon[k * p..(k + 1) * p];
+            let pivot = pivot_row[k];
+            if pivot == 0 {
+                pivot_row[k..].copy_from_slice(&residues[k..]);
+                rank += 1;
+                break;
+            }
+            for j in k + 1..p {
+                residues[j] = rank_cross(pivot, residues[j], lead, pivot_row[j]);
+            }
+        }
+        if rank == p {
+            return true;
+        }
+    }
+    false
+}
+
+/// [`design_rows_have_full_rank`] over the integers. Every binary64 entry is an
+/// integer multiple of the subnormal quantum, and fraction-free (Bareiss)
+/// elimination with row pivoting keeps every intermediate an exact integer
+/// minor.
+fn design_rows_have_full_rank_exact(rows: &[Vec<f64>], weights: &[f64]) -> bool {
     let p = rows.first().map_or(0, Vec::len);
     let mut a: Vec<Vec<BigInt>> = rows
         .iter()
