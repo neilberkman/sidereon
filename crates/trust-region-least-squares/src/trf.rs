@@ -68,6 +68,23 @@ pub trait HostNumerics {
         n: usize,
     ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), BackendError>;
 
+    /// The singular values of [`HostNumerics::svd`], with the same bits and the
+    /// same errors. A backend can leave out the work for the vectors.
+    fn singular_values(&self, a: &[f64], m: usize, n: usize) -> Result<Vec<f64>, BackendError> {
+        self.svd(a, m, n).map(|(_, s, _)| s)
+    }
+
+    /// The singular values and VT of [`HostNumerics::svd`], with the same bits and
+    /// the same errors. A backend can leave out the work for U.
+    fn singular_values_and_vt(
+        &self,
+        a: &[f64],
+        m: usize,
+        n: usize,
+    ) -> Result<(Vec<f64>, Vec<f64>), BackendError> {
+        self.svd(a, m, n).map(|(_, s, vt)| (s, vt))
+    }
+
     fn dot(&self, _a: &[f64], _b: &[f64]) -> Result<Option<f64>, BackendError> {
         Ok(None)
     }

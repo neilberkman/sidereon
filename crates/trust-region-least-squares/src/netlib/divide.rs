@@ -4,7 +4,7 @@
 
 use super::{
     copysign_lapack, dbdsqr_upper, dgemm_nn, dlacpy, dlapy2, dlascl_general, dlasr_variable, dnrm2,
-    drot_in, dswap_in, rotate_bidiagonal, BackendError, DLAMCH_E,
+    drot_in, dswap_in, rotate_bidiagonal, BackendError, Vectors, DLAMCH_E,
 };
 
 mod compact;
@@ -14,6 +14,7 @@ pub(super) use compact::BidiagonalVectors;
 pub(super) const SMALL: usize = 25;
 
 /// DLASDQ for explicit singular vectors, returning singular values in ascending order.
+/// The rotations of vectors that are not wanted are left out.
 pub(super) fn dlasdq<const CONTRACT: bool>(
     extra_column: usize,
     d: &mut [f64],
@@ -22,6 +23,7 @@ pub(super) fn dlasdq<const CONTRACT: bool>(
     ldu: usize,
     vt: &mut [f64],
     ldvt: usize,
+    vectors: Vectors,
 ) -> Result<(), BackendError> {
     let n = d.len();
     let m = n + extra_column;
@@ -31,7 +33,9 @@ pub(super) fn dlasdq<const CONTRACT: bool>(
         let (c, s) = rotate_bidiagonal::<CONTRACT>(n - 1, d, e);
         dlasr_variable::<CONTRACT>(false, true, n, n, &c, &s, u, ldu);
     }
-    dbdsqr_upper::<CONTRACT>(n, m, n, d, e, vt, ldvt, u, ldu)?;
+    let rows = if vectors == Vectors::Both { n } else { 0 };
+    let columns = if vectors == Vectors::Neither { 0 } else { m };
+    dbdsqr_upper::<CONTRACT>(n, columns, rows, d, e, vt, ldvt, u, ldu)?;
     sort_vectors(d, u, ldu, vt, ldvt, m, false);
     Ok(())
 }
@@ -140,7 +144,7 @@ fn dlasd0<const CONTRACT: bool>(
 ) -> Result<Vec<usize>, BackendError> {
     let n = d.len();
     if levels == 0 {
-        dlasdq::<CONTRACT>(extra_column, d, e, u, ldu, vt, ldvt)?;
+        dlasdq::<CONTRACT>(extra_column, d, e, u, ldu, vt, ldvt, Vectors::Both)?;
         return Ok((0..n).collect());
     }
     let left = n / 2;

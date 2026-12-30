@@ -40,6 +40,19 @@ impl HostNumerics for NetlibNumerics {
         Netlib::<true>.svd(a, m, n)
     }
 
+    fn singular_values(&self, a: &[f64], m: usize, n: usize) -> Result<Vec<f64>, BackendError> {
+        Netlib::<true>.singular_values(a, m, n)
+    }
+
+    fn singular_values_and_vt(
+        &self,
+        a: &[f64],
+        m: usize,
+        n: usize,
+    ) -> Result<(Vec<f64>, Vec<f64>), BackendError> {
+        Netlib::<true>.singular_values_and_vt(a, m, n)
+    }
+
     fn dot(&self, a: &[f64], b: &[f64]) -> Result<Option<f64>, BackendError> {
         Netlib::<true>.dot(a, b)
     }
@@ -85,37 +98,71 @@ impl HostNumerics for NetlibNumerics {
 
 struct Netlib<const CONTRACT: bool>;
 
+/// Which singular vectors a decomposition forms. The values do not depend on it.
+#[derive(Clone, Copy, PartialEq)]
+enum Vectors {
+    Both,
+    Right,
+    Neither,
+}
+
+/// The thin SVD of a row-major matrix. A matrix of vectors that is not wanted is empty.
+fn thin_svd<const CONTRACT: bool>(
+    a: &[f64],
+    m: usize,
+    n: usize,
+    vectors: Vectors,
+) -> Result<ThinSvd, BackendError> {
+    let expected = m
+        .checked_mul(n)
+        .ok_or_else(|| BackendError::Failed(format!("dimensions {m}x{n} overflow usize")))?;
+    if a.len() != expected {
+        return Err(BackendError::BadDimensions {
+            expected_m: m,
+            expected_n: n,
+            got: a.len(),
+        });
+    }
+    validate_operands(a)?;
+    let k = m.min(n);
+    if k == 0 {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+    let mut a_col = Zeros::<64>::new(m * n);
+    transpose_into(m, n, a, &mut a_col);
+    let mut s = vec![0.0; k];
+    let mut u_col = Zeros::<64>::new(m * k);
+    let mut vt_col = Zeros::<64>::new(k * n);
+    dgesdd_thin::<CONTRACT>(m, n, &mut a_col, &mut s, &mut u_col, &mut vt_col, vectors)?;
+    let u = if vectors == Vectors::Both {
+        col_major_to_row_major(m, k, &u_col)
+    } else {
+        Vec::new()
+    };
+    let vt = if vectors == Vectors::Neither {
+        Vec::new()
+    } else {
+        col_major_to_row_major(k, n, &vt_col)
+    };
+    Ok((u, s, vt))
+}
+
 impl<const CONTRACT: bool> HostNumerics for Netlib<CONTRACT> {
-    fn svd(
+    fn svd(&self, a: &[f64], m: usize, n: usize) -> Result<ThinSvd, BackendError> {
+        thin_svd::<CONTRACT>(a, m, n, Vectors::Both)
+    }
+
+    fn singular_values(&self, a: &[f64], m: usize, n: usize) -> Result<Vec<f64>, BackendError> {
+        thin_svd::<CONTRACT>(a, m, n, Vectors::Neither).map(|(_, s, _)| s)
+    }
+
+    fn singular_values_and_vt(
         &self,
         a: &[f64],
         m: usize,
         n: usize,
-    ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), BackendError> {
-        let expected = m
-            .checked_mul(n)
-            .ok_or_else(|| BackendError::Failed(format!("dimensions {m}x{n} overflow usize")))?;
-        if a.len() != expected {
-            return Err(BackendError::BadDimensions {
-                expected_m: m,
-                expected_n: n,
-                got: a.len(),
-            });
-        }
-        validate_operands(a)?;
-        let k = m.min(n);
-        if k == 0 {
-            return Ok((Vec::new(), Vec::new(), Vec::new()));
-        }
-        let mut a_col = Zeros::<64>::new(m * n);
-        transpose_into(m, n, a, &mut a_col);
-        let mut s = vec![0.0; k];
-        let mut u_col = Zeros::<64>::new(m * k);
-        let mut vt_col = Zeros::<64>::new(k * n);
-        dgesdd_thin::<CONTRACT>(m, n, &mut a_col, &mut s, &mut u_col, &mut vt_col)?;
-        let u = col_major_to_row_major(m, k, &u_col);
-        let vt = col_major_to_row_major(k, n, &vt_col);
-        Ok((u, s, vt))
+    ) -> Result<(Vec<f64>, Vec<f64>), BackendError> {
+        thin_svd::<CONTRACT>(a, m, n, Vectors::Right).map(|(_, s, vt)| (s, vt))
     }
 
     fn dot(&self, a: &[f64], b: &[f64]) -> Result<Option<f64>, BackendError> {
@@ -2195,6 +2242,7 @@ fn dbdsdc_identity<const CONTRACT: bool>(
     ldu: usize,
     vt: &mut [f64],
     ldvt: usize,
+    vectors: Vectors,
 ) -> Result<(), BackendError> {
     if n == 0 {
         return Ok(());
@@ -2215,12 +2263,12 @@ fn dbdsdc_identity<const CONTRACT: bool>(
     dlaset('A', n, n, 0.0, 1.0, u, ldu);
     dlaset('A', n, n, 0.0, 1.0, vt, ldvt);
     if n <= divide::SMALL {
-        divide::dlasdq::<CONTRACT>(0, d, e, u, ldu, vt, ldvt)?;
+        divide::dlasdq::<CONTRACT>(0, d, e, u, ldu, vt, ldvt, vectors)?;
     } else if !divide::divide_bidiagonal::<CONTRACT>(d, e, u, ldu, vt, ldvt)? {
         return Ok(());
     }
     divide::sort_vectors(d, u, ldu, vt, ldvt, n, true);
-    if lower {
+    if lower && vectors == Vectors::Both {
         dlasr_variable::<CONTRACT>(true, false, n, n, &cosines, &sines, u, ldu);
     }
     Ok(())
@@ -2252,7 +2300,7 @@ fn rotate_bidiagonal<const CONTRACT: bool>(
 type ThinSvd = (Vec<f64>, Vec<f64>, Vec<f64>);
 
 /// LAPACK 3.12.1 `DGESDD('S', m, n, ...)`. The outputs `s`, `u` and `vt` are
-/// zeros on entry.
+/// zeros on entry. Vectors that are not wanted are left unfinished.
 fn dgesdd_thin<const CONTRACT: bool>(
     m: usize,
     n: usize,
@@ -2260,6 +2308,7 @@ fn dgesdd_thin<const CONTRACT: bool>(
     s: &mut [f64],
     u: &mut [f64],
     vt: &mut [f64],
+    vectors: Vectors,
 ) -> Result<(), BackendError> {
     let smlnum = DLAMCH_S.sqrt() / DLAMCH_P;
     let bignum = 1.0 / smlnum;
@@ -2275,8 +2324,10 @@ fn dgesdd_thin<const CONTRACT: bool>(
     }
 
     let k = m.min(n);
-    let mut vectors = Zeros::<64>::new(3 * k + m.max(n));
-    let (e, rest) = vectors.split_at_mut(k);
+    let left = vectors == Vectors::Both;
+    let right = vectors != Vectors::Neither;
+    let mut reduction = Zeros::<64>::new(3 * k + m.max(n));
+    let (e, rest) = reduction.split_at_mut(k);
     let (tauq, rest) = rest.split_at_mut(k);
     let (taup, work) = rest.split_at_mut(k);
     let mnthr = (k as f64 * 11.0 / 6.0) as usize;
@@ -2294,26 +2345,36 @@ fn dgesdd_thin<const CONTRACT: bool>(
             let (l, vt_l) = rest.split_at_mut(m * m);
             blocked::factor::<CONTRACT>(true, m, n, a, m, tau, work);
             dlacpy('L', m, m, a, m, l, m);
-            blocked::generate::<CONTRACT>(true, m, n, m, a, m, tau, work);
+            if right {
+                blocked::generate::<CONTRACT>(true, m, n, m, a, m, tau, work);
+            }
             blocked::bidiagonalize::<CONTRACT>(m, m, l, m, s, e, tauq, taup, work);
-            dbdsdc_identity::<CONTRACT>(false, m, s, e, u, m, vt_l, m)?;
-            dormbr::<CONTRACT>(
-                true, true, false, m, m, m, l, m, tauq, u, m, workspace, work,
-            );
-            dormbr::<CONTRACT>(
-                false, false, true, m, m, m, l, m, taup, vt_l, m, workspace, work,
-            );
-            dgemm_nn::<CONTRACT>(m, n, m, 1.0, vt_l, m, a, m, 0.0, vt, m);
+            dbdsdc_identity::<CONTRACT>(false, m, s, e, u, m, vt_l, m, vectors)?;
+            if left {
+                dormbr::<CONTRACT>(
+                    true, true, false, m, m, m, l, m, tauq, u, m, workspace, work,
+                );
+            }
+            if right {
+                dormbr::<CONTRACT>(
+                    false, false, true, m, m, m, l, m, taup, vt_l, m, workspace, work,
+                );
+                dgemm_nn::<CONTRACT>(m, n, m, 1.0, vt_l, m, a, m, 0.0, vt, m);
+            }
         } else {
             // Path 5ts: direct lower bidiagonal reduction.
             blocked::bidiagonalize::<CONTRACT>(m, n, a, m, s, e, tauq, taup, work);
-            dbdsdc_identity::<CONTRACT>(true, m, s, e, u, m, vt, m)?;
-            dormbr::<CONTRACT>(
-                true, true, false, m, m, n, a, m, tauq, u, m, workspace, work,
-            );
-            dormbr::<CONTRACT>(
-                false, false, true, m, n, m, a, m, taup, vt, m, workspace, work,
-            );
+            dbdsdc_identity::<CONTRACT>(true, m, s, e, u, m, vt, m, vectors)?;
+            if left {
+                dormbr::<CONTRACT>(
+                    true, true, false, m, m, n, a, m, tauq, u, m, workspace, work,
+                );
+            }
+            if right {
+                dormbr::<CONTRACT>(
+                    false, false, true, m, n, m, a, m, taup, vt, m, workspace, work,
+                );
+            }
         }
     } else if m >= mnthr {
         // Path 3: QR factorization, copy upper triangle R, generate Q in A,
@@ -2326,27 +2387,39 @@ fn dgesdd_thin<const CONTRACT: bool>(
         if n > 1 {
             dlaset('L', n - 1, n - 1, 0.0, 0.0, &mut r[1..], n);
         }
-        blocked::generate::<CONTRACT>(false, m, n, n, a, m, tau, work);
+        if left {
+            blocked::generate::<CONTRACT>(false, m, n, n, a, m, tau, work);
+        }
         blocked::bidiagonalize::<CONTRACT>(n, n, r, n, s, e, tauq, taup, work);
-        dbdsdc_identity::<CONTRACT>(false, n, s, e, u_b, n, vt, n)?;
-        dormbr::<CONTRACT>(
-            true, true, false, n, n, n, r, n, tauq, u_b, n, workspace, work,
-        );
-        dormbr::<CONTRACT>(
-            false, false, true, n, n, n, r, n, taup, vt, n, workspace, work,
-        );
-        dgemm_nn::<CONTRACT>(m, n, n, 1.0, a, m, u_b, n, 0.0, u, m);
+        dbdsdc_identity::<CONTRACT>(false, n, s, e, u_b, n, vt, n, vectors)?;
+        if left {
+            dormbr::<CONTRACT>(
+                true, true, false, n, n, n, r, n, tauq, u_b, n, workspace, work,
+            );
+        }
+        if right {
+            dormbr::<CONTRACT>(
+                false, false, true, n, n, n, r, n, taup, vt, n, workspace, work,
+            );
+        }
+        if left {
+            dgemm_nn::<CONTRACT>(m, n, n, 1.0, a, m, u_b, n, 0.0, u, m);
+        }
     } else {
         // Path 5s: direct bidiagonalization of A (m x n), SVD of bidiagonal,
         // apply Q_b to [U_b; 0] and P_b^T to VT.
         blocked::bidiagonalize::<CONTRACT>(m, n, a, m, s, e, tauq, taup, work);
-        dbdsdc_identity::<CONTRACT>(false, n, s, e, u, m, vt, n)?;
-        dormbr::<CONTRACT>(
-            true, true, false, m, n, n, a, m, tauq, u, m, workspace, work,
-        );
-        dormbr::<CONTRACT>(
-            false, false, true, n, n, m, a, m, taup, vt, n, workspace, work,
-        );
+        dbdsdc_identity::<CONTRACT>(false, n, s, e, u, m, vt, n, vectors)?;
+        if left {
+            dormbr::<CONTRACT>(
+                true, true, false, m, n, n, a, m, tauq, u, m, workspace, work,
+            );
+        }
+        if right {
+            dormbr::<CONTRACT>(
+                false, false, true, n, n, m, a, m, taup, vt, n, workspace, work,
+            );
+        }
     }
 
     if iscl == 1 {
@@ -2561,6 +2634,80 @@ mod tests {
                 expected_vt00,
                 "VT[0,0] for {m}x{n} scale={scale:e}"
             );
+        }
+    }
+
+    fn bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    fn assert_partial_decompositions_match(
+        numerics: &dyn HostNumerics,
+        a: &[f64],
+        m: usize,
+        n: usize,
+    ) {
+        let full = numerics.svd(a, m, n);
+        let values = numerics.singular_values(a, m, n);
+        let right = numerics.singular_values_and_vt(a, m, n);
+        match full {
+            Ok((_, s, vt)) => {
+                assert_eq!(bits(&values.unwrap()), bits(&s), "values of {m}x{n}");
+                let (right_s, right_vt) = right.unwrap();
+                assert_eq!(bits(&right_s), bits(&s), "values with VT of {m}x{n}");
+                assert_eq!(bits(&right_vt), bits(&vt), "VT of {m}x{n}");
+            }
+            Err(error) => {
+                assert_eq!(values.unwrap_err(), error);
+                assert_eq!(right.unwrap_err(), error);
+            }
+        }
+    }
+
+    /// Every path of the thin SVD: QR and LQ first, both direct reductions, blocked
+    /// reductions, divide and conquer, scaling, and matrices without full rank.
+    #[test]
+    fn decompositions_without_unread_vectors_keep_the_bits() {
+        let mut state = 0x5DEE_CE66_D1CE_4E5B_u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(0x5851_F42D_4C95_7F2D)
+                .wrapping_add(0x1405_7B7E_F767_814F);
+            (state >> 11) as f64 / (1_u64 << 53) as f64 - 0.5
+        };
+        let shapes = (0..=9).flat_map(|m| (0..=9).map(move |n| (m, n))).chain([
+            (16, 4),
+            (4, 16),
+            (25, 25),
+            (26, 26),
+            (40, 30),
+            (30, 40),
+            (90, 33),
+            (33, 90),
+            (140, 70),
+        ]);
+        for (m, n) in shapes {
+            for kind in 0..6 {
+                let mut a: Vec<f64> = (0..m * n).map(|_| next()).collect();
+                match kind {
+                    1 => a.iter_mut().for_each(|v| *v *= 1e-300),
+                    2 => a.iter_mut().for_each(|v| *v *= 1e300),
+                    3 if n > 1 => (0..m).for_each(|i| a[i * n + 1] = a[i * n]),
+                    4 => a.fill(0.0),
+                    5 => a.iter_mut().for_each(|v| *v = (*v * 4.0).round()),
+                    _ => (),
+                }
+                assert_partial_decompositions_match(&NetlibNumerics, &a, m, n);
+                assert_partial_decompositions_match(
+                    &NetlibNumerics::without_contraction(),
+                    &a,
+                    m,
+                    n,
+                );
+            }
+        }
+        for a in [&[1.0, f64::NAN][..], &[1.0]] {
+            assert_partial_decompositions_match(&NetlibNumerics, a, 1, 2);
         }
     }
 }
