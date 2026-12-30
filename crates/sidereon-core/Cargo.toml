@@ -99,6 +99,10 @@ harness = false
 name = "workflow_paths"
 harness = false
 
+[[bench]]
+name = "source_localization"
+harness = false
+
 # The example's argument checks and horizon handling have unit tests; run them
 # with the test suite.
 [[example]]
