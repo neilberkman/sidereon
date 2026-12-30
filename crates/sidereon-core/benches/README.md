@@ -27,8 +27,9 @@ the influence of each sensor. Further cases, all in three dimensions with
 arrival times, have positions in map coordinates (8 and 16 sensors) and the
 Cauchy loss (8 sensors). One iteration solves 64 events. The heap allocations
 per event are printed before each case. The group `source_localization_parts`
-measures the closed-form start, `source_dop` and `source_crlb` alone. It has no
-wall-clock assertion.
+measures the closed-form start, `source_dop` and `source_crlb` alone, and
+`source_localization_batch` the serial and the parallel batch of 1,024 events. It
+has no wall-clock assertion.
 
 `hotpath.rs` measures the observable batch paths, the ARAIM snapshot solver
 (`Conservative`, `MaastAutomatic`, and `AddFirstPass` on the 10-satellite

@@ -524,6 +524,53 @@ pub fn locate_source_with(
     )
 }
 
+/// Locate many sources with one sensor array, one after the other.
+///
+/// Element `i` of the result is [`locate_source_with`] applied to the arrival
+/// times `events[i]` with the shared `sensors`, `propagation_speed_m_s` and
+/// `config`, bit for bit. An event that cannot be solved has its error in its own
+/// row and does not touch the others, and a fault in the shared arguments gives
+/// every row the error of the single call. Without events the result is empty and
+/// the shared arguments are not checked.
+///
+/// [`locate_source_batch_parallel`] gives the same rows on several threads.
+pub fn locate_source_batch_serial<T: AsRef<[f64]>>(
+    sensors: &[Sensor],
+    events: &[T],
+    propagation_speed_m_s: f64,
+    config: &SourceLocateConfig,
+) -> Vec<Result<SourceSolution, SourceLocalizationError>> {
+    events
+        .iter()
+        .map(|times| locate_source_with(sensors, times.as_ref(), propagation_speed_m_s, config))
+        .collect()
+}
+
+/// Locate many sources with one sensor array on a rayon thread pool.
+///
+/// The rows are those of [`locate_source_batch_serial`], in the order of `events`
+/// and equal to them bit for bit, whatever the number of threads. The call uses the
+/// rayon pool it is made from, or the global pool when made from outside one.
+///
+/// Without the `parallel` feature the events are solved in order on the calling
+/// thread.
+pub fn locate_source_batch_parallel<T: AsRef<[f64]> + Sync>(
+    sensors: &[Sensor],
+    events: &[T],
+    propagation_speed_m_s: f64,
+    config: &SourceLocateConfig,
+) -> Vec<Result<SourceSolution, SourceLocalizationError>> {
+    #[cfg(feature = "parallel")]
+    use rayon::prelude::*;
+    #[cfg(feature = "parallel")]
+    let events = events.par_iter();
+    #[cfg(not(feature = "parallel"))]
+    let events = events.iter();
+    events
+        .map(|times| locate_source_with(sensors, times.as_ref(), propagation_speed_m_s, config))
+        .collect()
+}
+
 /// Compute the closed-form spherical-intersection seed used by [`locate_source`].
 ///
 /// The seed uses the call-level propagation speed in the closed-form equations.
@@ -1989,8 +2036,8 @@ fn timing_design_rank(mut rows: Vec<f64>, m: usize, n: usize) -> Option<usize> {
             *v /= norm;
         }
     }
-    let (_, singular, _) = NetlibNumerics::without_contraction()
-        .svd(&rows, m, n)
+    let singular = NetlibNumerics::without_contraction()
+        .singular_values(&rows, m, n)
         .ok()?;
     let diagnostics = singular_value_diagnostics_with_cutoff(&singular, n, |smax| {
         timing_singular_value_cutoff(m, n, smax)
@@ -2029,9 +2076,9 @@ fn jacobian_svd_diagnostics(
     rank: usize,
 ) -> Option<JacobianSvdDiagnostics> {
     let numerics = NetlibNumerics::without_contraction();
-    let svd = numerics.svd(jac, m, n);
+    let svd = numerics.singular_values_and_vt(jac, m, n);
     let (singular_values, vt, exponent) = match svd {
-        Ok((_, s, vt)) if s.iter().all(|v| v.is_finite()) => (s, vt, 0),
+        Ok((s, vt)) if s.iter().all(|v| v.is_finite()) => (s, vt, 0),
         _ => {
             // A singular value can overflow even with finite entries.
             // Scaling the entire design preserves its rank and condition.
@@ -2041,7 +2088,7 @@ fn jacobian_svd_diagnostics(
             }
             let exponent = libm::ilogb(max);
             let scaled: Vec<_> = jac.iter().map(|&v| libm::scalbn(v, -exponent)).collect();
-            let (_, s, vt) = numerics.svd(&scaled, m, n).ok()?;
+            let (s, vt) = numerics.singular_values_and_vt(&scaled, m, n).ok()?;
             (s, vt, exponent)
         }
     };
@@ -2111,7 +2158,7 @@ fn geometry_from_exact_cofactor(
         .iter()
         .map(|value| (value / &trace).to_f64())
         .collect::<Option<Vec<_>>>()?;
-    let (_, singular, _) = numerics.svd(&normalized, n, n).ok()?;
+    let singular = numerics.singular_values(&normalized, n, n).ok()?;
     let largest = BigRational::from_float(*singular.first()?)?;
     let smax = BigRational::from_float(smax)?;
     let condition_squared = largest * &trace * &smax * smax;
@@ -3687,5 +3734,89 @@ mod tests {
             taken += usize::from(add_midpoint_i128(position, a, b).is_some());
         }
         assert!((20_000..55_000).contains(&taken), "{taken}");
+    }
+
+    /// Events that are solved between events that fail for reasons of their own.
+    fn mixed_events(sensors: &[Sensor]) -> Vec<Vec<f64>> {
+        let mut events: Vec<Vec<f64>> = (0..40)
+            .map(|i| {
+                let shift = f64::from(i);
+                arrivals(
+                    sensors,
+                    &[12.0 + 7.0 * shift, 90.0 - 3.0 * shift],
+                    0.25 * shift,
+                    343.0,
+                )
+            })
+            .collect();
+        events[3].pop();
+        events[8][1] = f64::NAN;
+        events[13].clear();
+        events[21] = vec![1.0e200, -1.0e200, 3.0e200, 0.0, 1.0];
+        events[30][4] += 0.5;
+        events
+    }
+
+    #[test]
+    fn batch_rows_are_the_single_solves_bit_for_bit() {
+        let sensors = [
+            [0.0, 0.0],
+            [410.0, 5.0],
+            [395.0, 300.0],
+            [-10.0, 320.0],
+            [180.0, 140.0],
+        ]
+        .map(Sensor::new);
+        let events = mixed_events(&sensors);
+        let mut configs = vec![SourceLocateConfig::default(); 4];
+        configs[1].include_influence = false;
+        configs[2].options.mode = SourceSolveMode::Tdoa {
+            reference_sensor: 2,
+        };
+        // A fault of the shared arguments.
+        configs[3].options.timing_sigma_s = -1.0;
+        for (case, config) in configs.iter().enumerate() {
+            // `Debug` writes a binary64 number so that it reads back to the same bits.
+            let single: Vec<String> = events
+                .iter()
+                .map(|times| format!("{:?}", locate_source_with(&sensors, times, 343.0, config)))
+                .collect();
+            let failed = single.iter().filter(|row| row.starts_with("Err")).count();
+            if case == 3 {
+                assert_eq!(failed, events.len());
+            } else {
+                assert!(
+                    (3..10).contains(&failed),
+                    "{failed} rows failed in case {case}"
+                );
+            }
+            let rows =
+                |batch: Vec<Result<SourceSolution, SourceLocalizationError>>| -> Vec<String> {
+                    batch.iter().map(|row| format!("{row:?}")).collect()
+                };
+            assert_eq!(
+                rows(locate_source_batch_serial(&sensors, &events, 343.0, config)),
+                single
+            );
+            assert_eq!(
+                rows(locate_source_batch_parallel(
+                    &sensors, &events, 343.0, config
+                )),
+                single
+            );
+            #[cfg(feature = "parallel")]
+            for threads in [1, 3] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                let batch =
+                    pool.install(|| locate_source_batch_parallel(&sensors, &events, 343.0, config));
+                assert_eq!(rows(batch), single, "{threads} threads");
+            }
+        }
+        let none: [&[f64]; 0] = [];
+        assert!(locate_source_batch_serial(&[], &none, 0.0, &configs[0]).is_empty());
+        assert!(locate_source_batch_parallel(&[], &none, 0.0, &configs[0]).is_empty());
     }
 }
