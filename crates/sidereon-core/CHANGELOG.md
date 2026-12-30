@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.17.0] - 2026-12-30
+
 ### Added
 
 - `source_localization::locate_source_batch_serial` and `locate_source_batch_parallel`: many events located with one sensor array. Every row is the result of `locate_source_with` for its event, bit for bit, in the order of the events, and an event that cannot be solved has its error in its own row. The parallel form uses rayon.
