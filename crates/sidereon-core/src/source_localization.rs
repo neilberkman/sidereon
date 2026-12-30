@@ -107,6 +107,7 @@ use trust_region_least_squares::trf::{
 };
 use trust_region_least_squares::NetlibNumerics;
 
+use crate::astro::math::dyadic::{binary64_integer, BINARY64_SHIFT};
 use crate::astro::math::fast_math::two_sum;
 use crate::astro::math::least_squares::{
     cofactor_from_rational_columns, covariance_from_exact_cofactor, covariance_from_svd,
@@ -1144,7 +1145,42 @@ fn closed_form_initial_guess_resolved(
 
 enum SeedOrigin {
     Binary64(f64),
-    Rational(BigRational),
+    /// The exact midpoint of two coordinates, which need not be a binary64 number.
+    Between(f64, f64),
+}
+
+/// `position + (a + b) / 2` with one rounding, to nearest and ties to even.
+fn add_midpoint(position: f64, a: f64, b: f64) -> f64 {
+    add_midpoint_i128(position, a, b).unwrap_or_else(|| {
+        let [position, a, b] = [position, a, b].map(|x| BigRational::from_float(x).unwrap());
+        (position + (a + b) / BigRational::from_integer(2.into()))
+            .to_f64()
+            .unwrap()
+    })
+}
+
+/// [`add_midpoint`] where the sum fits in 128 bits and the result is far from
+/// the limits of binary64.
+fn add_midpoint_i128(position: f64, a: f64, b: f64) -> Option<f64> {
+    let terms = [
+        binary64_integer(position)?,
+        binary64_integer(a)?,
+        binary64_integer(b)?,
+    ];
+    let shifts = || terms.iter().filter(|term| term.0 != 0).map(|term| term.1);
+    let (low, high) = (shifts().min()?, shifts().max()?);
+    if !(64..=1900).contains(&low) || high - low > 70 {
+        return None;
+    }
+    let term = |i: usize| {
+        let (significand, shift) = terms[i];
+        i128::from(significand) << shift.saturating_sub(low)
+    };
+    let twice = 2 * term(0) + term(1) + term(2);
+    Some(libm::scalbn(
+        twice as f64,
+        low as i32 - BINARY64_SHIFT as i32 - 1,
+    ))
 }
 
 impl SeedOrigin {
@@ -1157,26 +1193,21 @@ impl SeedOrigin {
         }
         // A midpoint between adjacent coordinates must still give the
         // same offsets when the sensors are translated exactly.
-        let min = BigRational::from_float(min).unwrap();
-        let max = BigRational::from_float(max).unwrap();
-        Self::Rational((min + max) / BigRational::from_integer(2.into()))
+        Self::Between(min, max)
     }
 
     fn subtract_from(&self, position: f64) -> f64 {
         match self {
             Self::Binary64(midpoint) => position - midpoint,
-            Self::Rational(midpoint) => (BigRational::from_float(position).unwrap() - midpoint)
-                .to_f64()
-                .unwrap(),
+            Self::Between(min, max) => add_midpoint(position, -min, -max),
         }
     }
 
     fn add_to(&self, position: f64) -> f64 {
         match self {
             Self::Binary64(midpoint) => position + midpoint,
-            Self::Rational(midpoint) => BigRational::from_float(position)
-                .map(|position| (position + midpoint).to_f64().unwrap())
-                .unwrap_or(position),
+            Self::Between(min, max) if position.is_finite() => add_midpoint(position, *min, *max),
+            Self::Between(..) => position,
         }
     }
 }
@@ -1432,8 +1463,7 @@ fn closed_form_toa_initial_guess(
         b.push(0.5 * (delta_norm - (zi * zi - z0 * z0)));
         h.push(delta_z);
     }
-    let p0 = least_squares(&a, &b)?;
-    let p1 = least_squares(&a, &h)?;
+    let [p0, p1] = least_squares(&a, [&b, &h])?;
     let q: Vec<f64> = p0.iter().zip(ref_pos.iter()).map(|(p, r)| p - r).collect();
     let roots = quadratic_roots(
         dot(&p1, &p1) - 1.0,
@@ -1524,8 +1554,7 @@ fn closed_form_tdoa_initial_guess(
         b.push(0.5 * (delta_norm - delta_range_m * delta_range_m));
         h.push(-delta_range_m);
     }
-    let p0 = least_squares(&a, &b)?;
-    let p1 = least_squares(&a, &h)?;
+    let [p0, p1] = least_squares(&a, [&b, &h])?;
     let q: Vec<f64> = p0.iter().zip(ref_pos.iter()).map(|(p, r)| p - r).collect();
     let roots = quadratic_roots(dot(&p1, &p1) - 1.0, 2.0 * dot(&q, &p1), dot(&q, &q))?;
 
@@ -2164,19 +2193,18 @@ fn solver_options(config: &SourceLocateOptions) -> TrfOptions {
     options
 }
 
-fn least_squares(a: &[Vec<f64>], y: &[f64]) -> Result<Vec<f64>, SourceLocalizationError> {
+/// The least-squares solution of `a x = y` for two right-hand sides.
+fn least_squares(a: &[Vec<f64>], y: [&[f64]; 2]) -> Result<[Vec<f64>; 2], SourceLocalizationError> {
     let n = a.first().map(Vec::len).unwrap_or(0);
-    if n == 0 || a.len() != y.len() || a.len() < n {
+    if n == 0 || y.iter().any(|y| a.len() != y.len()) || a.len() < n {
         return Err(SourceLocalizationError::InitializerSingular);
     }
     let mut normal = vec![vec![0.0_f64; n]; n];
-    let mut rhs = vec![0.0_f64; n];
-    for (row, &value) in a.iter().zip(y) {
+    for row in a {
         if row.len() != n {
             return Err(SourceLocalizationError::InitializerSingular);
         }
         for i in 0..n {
-            rhs[i] += row[i] * value;
             for j in 0..n {
                 normal[i][j] += row[i] * row[j];
             }
@@ -2184,9 +2212,17 @@ fn least_squares(a: &[Vec<f64>], y: &[f64]) -> Result<Vec<f64>, SourceLocalizati
     }
     let inv = crate::astro::math::linear::invert_symmetric_pd(&normal)
         .ok_or(SourceLocalizationError::InitializerSingular)?;
-    Ok((0..n)
-        .map(|i| (0..n).map(|j| inv[i][j] * rhs[j]).sum())
-        .collect())
+    Ok(y.map(|y| {
+        let mut rhs = vec![0.0_f64; n];
+        for (row, &value) in a.iter().zip(y) {
+            for i in 0..n {
+                rhs[i] += row[i] * value;
+            }
+        }
+        (0..n)
+            .map(|i| (0..n).map(|j| inv[i][j] * rhs[j]).sum())
+            .collect()
+    }))
 }
 
 fn quadratic_roots(a: f64, b: f64, c: f64) -> Result<Vec<f64>, SourceLocalizationError> {
@@ -3615,5 +3651,41 @@ mod tests {
             "tiny TDOA rms={:e}",
             tiny_guess.residual_rms_s
         );
+    }
+
+    #[test]
+    fn a_midpoint_in_128_bits_has_the_bits_of_the_exact_rational() {
+        let mut state = 3_u64;
+        let mut bits = || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let mut taken = 0;
+        for case in 0..60_000 {
+            // Coordinates of one array, of far apart scales, and any bits.
+            let mut value = || {
+                let x = f64::from_bits(bits());
+                let scale = [0, 40, 2000][case % 3];
+                let exponent = 1023 - scale / 2 + bits() % (scale + 3);
+                let x = f64::from_bits((x.to_bits() & !(0x7ff << 52)) | (exponent << 52));
+                match bits() % 8 {
+                    0 => 0.0,
+                    1 => f64::from_bits(x.to_bits() & (!0 << 40)),
+                    2 => f64::from_bits(1.5_f64.to_bits() + bits() % 4),
+                    _ => x,
+                }
+            };
+            let (position, a, b) = (value(), value(), value());
+            let exact = [position, a, b].map(|x| BigRational::from_float(x).unwrap());
+            let exact = (&exact[0] + (&exact[1] + &exact[2]) / BigRational::from_integer(2.into()))
+                .to_f64()
+                .unwrap();
+            assert_eq!(add_midpoint(position, a, b).to_bits(), exact.to_bits());
+            taken += usize::from(add_midpoint_i128(position, a, b).is_some());
+        }
+        assert!((20_000..55_000).contains(&taken), "{taken}");
     }
 }

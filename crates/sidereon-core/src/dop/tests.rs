@@ -7,10 +7,12 @@ use num_bigint::BigInt;
 use serde_json::Value;
 
 use super::{
-    dop, dop_from_design_rows, dop_multi, ecef_to_enu_rotation, error_ellipse_from_geometry,
-    geometry_cofactor, geometry_cofactor_from_design_rows, horizontal_error_ellipse,
-    line_of_sight_from_az_el_deg, position_covariance_from_geometry_m2, test_support, Dop,
-    DopError, LineOfSight,
+    design_rows_have_full_rank, design_rows_have_full_rank_exact,
+    design_rows_have_full_rank_modulo_prime, dop, dop_from_design_rows, dop_multi,
+    ecef_to_enu_rotation, error_ellipse_from_geometry, exact_integer, geometry_cofactor,
+    geometry_cofactor_from_design_rows, horizontal_error_ellipse, line_of_sight_from_az_el_deg,
+    position_covariance_from_geometry_m2, rank_cross, rank_residue, test_support, Dop, DopError,
+    LineOfSight, RANK_PRIME,
 };
 use crate::astro::math::dyadic::round_binary64;
 use crate::frame::Wgs84Geodetic;
@@ -2032,4 +2034,109 @@ fn cofactor_helpers_take_the_solve_dop_takes() {
         );
         assert!(ellipse.semi_major_m > 0.0, "{name}");
     }
+}
+
+/// SplitMix64.
+fn random_bits(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[test]
+fn rank_residues_are_those_of_the_exact_integers() {
+    let mut state = 1;
+    let prime = BigInt::from(RANK_PRIME);
+    let edges = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        f64::MAX,
+        f64::MIN,
+        f64::from_bits(1),
+        5e-324,
+        f64::NAN,
+    ];
+    let random = (0..2000).map(|_| f64::from_bits(random_bits(&mut state)));
+    for value in edges.into_iter().chain(random) {
+        let exact: BigInt = ((exact_integer(value) % &prime) + &prime) % &prime;
+        assert_eq!(
+            BigInt::from(rank_residue(value)) % &prime,
+            exact,
+            "{value:e}"
+        );
+    }
+    for _ in 0..2000 {
+        let [a, b, c, d] = std::array::from_fn(|i| match random_bits(&mut state) % 8 {
+            0 => RANK_PRIME - 1 - i as u64,
+            1 => i as u64,
+            _ => random_bits(&mut state) % RANK_PRIME,
+        });
+        let big = BigInt::from;
+        let exact: BigInt = ((big(a) * big(b) - big(c) * big(d)) % &prime + &prime) % &prime;
+        assert_eq!(big(rank_cross(a, b, c, d)), exact);
+    }
+}
+
+#[test]
+fn rank_modulo_a_prime_decides_as_the_exact_elimination() {
+    let mut state = 2;
+    let mut verdicts = [0; 2];
+    for case in 0..3000 {
+        let mut pick = |n: u64| random_bits(&mut state) % n;
+        let p = 1 + pick(6) as usize;
+        let count = pick(10) as usize;
+        let spread = [0, 4, 900][case % 3];
+        let mut rows: Vec<Vec<f64>> = (0..count)
+            .map(|_| {
+                (0..p)
+                    .map(|_| {
+                        let value = pick(7) as f64 - 3.0;
+                        let fraction = [0.0, pick(1 << 40) as f64 / 3.0][pick(2) as usize];
+                        let exponent = pick(2 * spread + 1) as i32 - spread as i32;
+                        libm::scalbn(value + fraction, exponent)
+                    })
+                    .collect()
+            })
+            .collect();
+        // Dependent rows and columns, exactly.
+        if count > 1 && pick(2) == 0 {
+            let (from, to) = (pick(count as u64) as usize, pick(count as u64) as usize);
+            rows[to] = rows[from].iter().map(|x| -2.0 * x).collect();
+        }
+        if p > 1 && pick(3) == 0 {
+            for row in &mut rows {
+                row[p - 1] = 0.25 * row[0];
+            }
+        }
+        let weights: Vec<f64> = (0..count)
+            .map(|_| [1.0, 1.0, 1.0, 0.0, f64::NAN, 2.5][pick(6) as usize])
+            .collect();
+        let exact = design_rows_have_full_rank_exact(&rows, &weights);
+        verdicts[usize::from(exact)] += 1;
+        assert_eq!(
+            design_rows_have_full_rank_modulo_prime(&rows, &weights),
+            exact
+        );
+        assert_eq!(design_rows_have_full_rank(&rows, &weights), exact);
+    }
+    assert!(verdicts.iter().all(|&count| count > 300), "{verdicts:?}");
+}
+
+/// The only 3x3 minor of these rows is the prime times 2^-40.
+#[test]
+fn full_rank_with_a_determinant_divisible_by_the_prime_is_found() {
+    let step = libm::scalbn(1.0, -20);
+    let rows = [
+        vec![0.0, 0.0, 1.0],
+        vec![2048.0, step, 1.0],
+        vec![step, 1024.0, 1.0],
+    ];
+    let weights = [1.0; 3];
+    assert!(!design_rows_have_full_rank_modulo_prime(&rows, &weights));
+    assert!(design_rows_have_full_rank_exact(&rows, &weights));
+    assert!(design_rows_have_full_rank(&rows, &weights));
 }
