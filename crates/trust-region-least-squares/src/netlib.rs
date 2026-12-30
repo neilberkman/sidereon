@@ -107,8 +107,12 @@ impl<const CONTRACT: bool> HostNumerics for Netlib<CONTRACT> {
         if k == 0 {
             return Ok((Vec::new(), Vec::new(), Vec::new()));
         }
-        let mut a_col = row_major_to_col_major(m, n, a);
-        let (u_col, s, vt_col) = dgesdd_thin::<CONTRACT>(m, n, &mut a_col)?;
+        let mut a_col = Zeros::<64>::new(m * n);
+        transpose_into(m, n, a, &mut a_col);
+        let mut s = vec![0.0; k];
+        let mut u_col = Zeros::<64>::new(m * k);
+        let mut vt_col = Zeros::<64>::new(k * n);
+        dgesdd_thin::<CONTRACT>(m, n, &mut a_col, &mut s, &mut u_col, &mut vt_col)?;
         let u = col_major_to_row_major(m, k, &u_col);
         let vt = col_major_to_row_major(k, n, &vt_col);
         Ok((u, s, vt))
@@ -157,7 +161,8 @@ impl<const CONTRACT: bool> HostNumerics for Netlib<CONTRACT> {
             )));
         }
         validate_operands(a.iter().chain(x))?;
-        let a_col = row_major_to_col_major(m, n, a);
+        let mut a_col = Zeros::<64>::new(m * n);
+        transpose_into(m, n, a, &mut a_col);
         let mut y = vec![0.0; y_len];
         dgemv::<CONTRACT>(transpose, m, n, 1.0, &a_col, m, x, 1, 0.0, &mut y, 1);
         Ok(Some(y))
@@ -239,14 +244,62 @@ fn validate_operands<'a>(values: impl IntoIterator<Item = &'a f64>) -> Result<()
     Ok(())
 }
 
+/// Zeros in an array on the stack, or on the heap where that is too small.
+/// This saves the allocations of small problems.
+struct Zeros<const INLINE: usize> {
+    inline: [f64; INLINE],
+    heap: Vec<f64>,
+    len: usize,
+}
+
+impl<const INLINE: usize> Zeros<INLINE> {
+    fn new(len: usize) -> Self {
+        Self {
+            inline: [0.0; INLINE],
+            heap: if len > INLINE {
+                vec![0.0; len]
+            } else {
+                Vec::new()
+            },
+            len,
+        }
+    }
+}
+
+impl<const INLINE: usize> std::ops::Deref for Zeros<INLINE> {
+    type Target = [f64];
+    fn deref(&self) -> &[f64] {
+        if self.len > INLINE {
+            &self.heap
+        } else {
+            &self.inline[..self.len]
+        }
+    }
+}
+
+impl<const INLINE: usize> std::ops::DerefMut for Zeros<INLINE> {
+    fn deref_mut(&mut self) -> &mut [f64] {
+        if self.len > INLINE {
+            &mut self.heap
+        } else {
+            &mut self.inline[..self.len]
+        }
+    }
+}
+
 fn row_major_to_col_major(m: usize, n: usize, a: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; m * n];
+    transpose_into(m, n, a, &mut out);
+    out
+}
+
+/// Write the row-major m-by-n matrix `a` to `out` in column-major order.
+fn transpose_into(m: usize, n: usize, a: &[f64], out: &mut [f64]) {
     for i in 0..m {
         for j in 0..n {
             out[j * m + i] = a[i * n + j];
         }
     }
-    out
 }
 
 fn col_major_to_row_major(m: usize, n: usize, a: &[f64]) -> Vec<f64> {
@@ -1255,9 +1308,9 @@ fn dgebd2<const CONTRACT: bool>(
             // Apply G(i) to A(i+1:m-1, i+1:n-1) from the right
             if i + 1 < m {
                 // Copy row `i`, columns `i+1..n` so we do not alias `a`.
-                let mut v_row = Vec::with_capacity(n - i - 1);
-                for j in (i + 1)..n {
-                    v_row.push(a[j * lda + i]);
+                let mut v_row = Zeros::<16>::new(n - i - 1);
+                for (v, j) in v_row.iter_mut().zip((i + 1)..n) {
+                    *v = a[j * lda + i];
                 }
                 dlarf1f::<CONTRACT>(
                     false,
@@ -1637,7 +1690,7 @@ fn dbdsqr_upper_rhs<const CONTRACT: bool>(
     let nm1 = n - 1;
     let nm12 = nm1 + nm1;
     let nm13 = nm12 + nm1;
-    let mut work = vec![0.0; 4 * n];
+    let mut work = Zeros::<64>::new(4 * n);
     let eps = DLAMCH_E;
     let unfl = DLAMCH_S;
 
@@ -2173,8 +2226,6 @@ fn dbdsdc_identity<const CONTRACT: bool>(
     Ok(())
 }
 
-type ThinSvd = (Vec<f64>, Vec<f64>, Vec<f64>);
-
 /// Convert between upper and lower bidiagonal form by adjacent rotations.
 fn rotate_bidiagonal<const CONTRACT: bool>(
     count: usize,
@@ -2198,12 +2249,18 @@ fn rotate_bidiagonal<const CONTRACT: bool>(
     (cosines, sines)
 }
 
-/// LAPACK 3.12.1 `DGESDD('S', m, n, ...)`.
+type ThinSvd = (Vec<f64>, Vec<f64>, Vec<f64>);
+
+/// LAPACK 3.12.1 `DGESDD('S', m, n, ...)`. The outputs `s`, `u` and `vt` are
+/// zeros on entry.
 fn dgesdd_thin<const CONTRACT: bool>(
     m: usize,
     n: usize,
     a: &mut [f64],
-) -> Result<ThinSvd, BackendError> {
+    s: &mut [f64],
+    u: &mut [f64],
+    vt: &mut [f64],
+) -> Result<(), BackendError> {
     let smlnum = DLAMCH_S.sqrt() / DLAMCH_P;
     let bignum = 1.0 / smlnum;
 
@@ -2218,101 +2275,90 @@ fn dgesdd_thin<const CONTRACT: bool>(
     }
 
     let k = m.min(n);
-    let mut s = vec![0.0; k];
-    let mut u = vec![0.0; m * k];
-    let mut vt = vec![0.0; k * n];
-    let mut e = vec![0.0; k];
-    let mut tauq = vec![0.0; k];
-    let mut taup = vec![0.0; k];
+    let mut vectors = Zeros::<64>::new(3 * k + m.max(n));
+    let (e, rest) = vectors.split_at_mut(k);
+    let (tauq, rest) = rest.split_at_mut(k);
+    let (taup, work) = rest.split_at_mut(k);
     let mnthr = (k as f64 * 11.0 / 6.0) as usize;
     let workspace = (3 * k * k + 4 * k).max(if m.max(n) >= mnthr {
         64 * k
     } else {
         32 * (m + n)
     });
-    let mut work = vec![0.0; m.max(n)];
 
     if m < n {
         if n >= mnthr {
             // Path 3t: LQ, square bidiagonal reduction of L, then VT = VT_L * Q.
-            let mut tau = vec![0.0; m];
-            blocked::factor::<CONTRACT>(true, m, n, a, m, &mut tau, &mut work);
-            let mut l = vec![0.0; m * m];
-            dlacpy('L', m, m, a, m, &mut l, m);
-            blocked::generate::<CONTRACT>(true, m, n, m, a, m, &tau, &mut work);
-            blocked::bidiagonalize::<CONTRACT>(
-                m, m, &mut l, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
-            );
-            let mut vt_l = vec![0.0; m * m];
-            dbdsdc_identity::<CONTRACT>(false, m, &mut s, &mut e, &mut u, m, &mut vt_l, m)?;
+            let mut factors = Zeros::<64>::new(m + 2 * m * m);
+            let (tau, rest) = factors.split_at_mut(m);
+            let (l, vt_l) = rest.split_at_mut(m * m);
+            blocked::factor::<CONTRACT>(true, m, n, a, m, tau, work);
+            dlacpy('L', m, m, a, m, l, m);
+            blocked::generate::<CONTRACT>(true, m, n, m, a, m, tau, work);
+            blocked::bidiagonalize::<CONTRACT>(m, m, l, m, s, e, tauq, taup, work);
+            dbdsdc_identity::<CONTRACT>(false, m, s, e, u, m, vt_l, m)?;
             dormbr::<CONTRACT>(
-                true, true, false, m, m, m, &l, m, &tauq, &mut u, m, workspace, &mut work,
+                true, true, false, m, m, m, l, m, tauq, u, m, workspace, work,
             );
             dormbr::<CONTRACT>(
-                false, false, true, m, m, m, &l, m, &taup, &mut vt_l, m, workspace, &mut work,
+                false, false, true, m, m, m, l, m, taup, vt_l, m, workspace, work,
             );
-            dgemm_nn::<CONTRACT>(m, n, m, 1.0, &vt_l, m, a, m, 0.0, &mut vt, m);
+            dgemm_nn::<CONTRACT>(m, n, m, 1.0, vt_l, m, a, m, 0.0, vt, m);
         } else {
             // Path 5ts: direct lower bidiagonal reduction.
-            blocked::bidiagonalize::<CONTRACT>(
-                m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
-            );
-            dbdsdc_identity::<CONTRACT>(true, m, &mut s, &mut e, &mut u, m, &mut vt, m)?;
+            blocked::bidiagonalize::<CONTRACT>(m, n, a, m, s, e, tauq, taup, work);
+            dbdsdc_identity::<CONTRACT>(true, m, s, e, u, m, vt, m)?;
             dormbr::<CONTRACT>(
-                true, true, false, m, m, n, a, m, &tauq, &mut u, m, workspace, &mut work,
+                true, true, false, m, m, n, a, m, tauq, u, m, workspace, work,
             );
             dormbr::<CONTRACT>(
-                false, false, true, m, n, m, a, m, &taup, &mut vt, m, workspace, &mut work,
+                false, false, true, m, n, m, a, m, taup, vt, m, workspace, work,
             );
         }
     } else if m >= mnthr {
         // Path 3: QR factorization, copy upper triangle R, generate Q in A,
         // bidiagonalize R, SVD of bidiagonal, apply Q_b and P_b^T, U = Q * U_b.
-        let mut tau = vec![0.0; n];
-        blocked::factor::<CONTRACT>(false, m, n, a, m, &mut tau, &mut work);
-        let mut r = vec![0.0; n * n];
-        dlacpy('U', n, n, a, m, &mut r, n);
+        let mut factors = Zeros::<64>::new(n + 2 * n * n);
+        let (tau, rest) = factors.split_at_mut(n);
+        let (r, u_b) = rest.split_at_mut(n * n);
+        blocked::factor::<CONTRACT>(false, m, n, a, m, tau, work);
+        dlacpy('U', n, n, a, m, r, n);
         if n > 1 {
             dlaset('L', n - 1, n - 1, 0.0, 0.0, &mut r[1..], n);
         }
-        blocked::generate::<CONTRACT>(false, m, n, n, a, m, &tau, &mut work);
-        blocked::bidiagonalize::<CONTRACT>(
-            n, n, &mut r, n, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
-        );
-        let mut u_b = vec![0.0; n * n];
-        dbdsdc_identity::<CONTRACT>(false, n, &mut s, &mut e, &mut u_b, n, &mut vt, n)?;
+        blocked::generate::<CONTRACT>(false, m, n, n, a, m, tau, work);
+        blocked::bidiagonalize::<CONTRACT>(n, n, r, n, s, e, tauq, taup, work);
+        dbdsdc_identity::<CONTRACT>(false, n, s, e, u_b, n, vt, n)?;
         dormbr::<CONTRACT>(
-            true, true, false, n, n, n, &r, n, &tauq, &mut u_b, n, workspace, &mut work,
+            true, true, false, n, n, n, r, n, tauq, u_b, n, workspace, work,
         );
         dormbr::<CONTRACT>(
-            false, false, true, n, n, n, &r, n, &taup, &mut vt, n, workspace, &mut work,
+            false, false, true, n, n, n, r, n, taup, vt, n, workspace, work,
         );
-        dgemm_nn::<CONTRACT>(m, n, n, 1.0, a, m, &u_b, n, 0.0, &mut u, m);
+        dgemm_nn::<CONTRACT>(m, n, n, 1.0, a, m, u_b, n, 0.0, u, m);
     } else {
         // Path 5s: direct bidiagonalization of A (m x n), SVD of bidiagonal,
         // apply Q_b to [U_b; 0] and P_b^T to VT.
-        blocked::bidiagonalize::<CONTRACT>(
-            m, n, a, m, &mut s, &mut e, &mut tauq, &mut taup, &mut work,
-        );
-        dbdsdc_identity::<CONTRACT>(false, n, &mut s, &mut e, &mut u, m, &mut vt, n)?;
+        blocked::bidiagonalize::<CONTRACT>(m, n, a, m, s, e, tauq, taup, work);
+        dbdsdc_identity::<CONTRACT>(false, n, s, e, u, m, vt, n)?;
         dormbr::<CONTRACT>(
-            true, true, false, m, n, n, a, m, &tauq, &mut u, m, workspace, &mut work,
+            true, true, false, m, n, n, a, m, tauq, u, m, workspace, work,
         );
         dormbr::<CONTRACT>(
-            false, false, true, n, n, m, a, m, &taup, &mut vt, n, workspace, &mut work,
+            false, false, true, n, n, m, a, m, taup, vt, n, workspace, work,
         );
     }
 
     if iscl == 1 {
         if anrm > bignum {
-            dlascl_general(bignum, anrm, k, 1, &mut s, k);
+            dlascl_general(bignum, anrm, k, 1, s, k);
         }
         if anrm < smlnum {
-            dlascl_general(smlnum, anrm, k, 1, &mut s, k);
+            dlascl_general(smlnum, anrm, k, 1, s, k);
         }
     }
 
-    Ok((u, s, vt))
+    Ok(())
 }
 
 #[cfg(test)]
