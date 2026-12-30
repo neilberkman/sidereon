@@ -4,6 +4,10 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- `NetlibNumerics::svd` and `fortran_matvec` keep the work arrays of small matrices on the stack instead of the heap. The results are the same to the last bit.
+
 ## [0.15.0] - 2026-12-24
 
 ### Added
