@@ -533,6 +533,8 @@ pub fn locate_source_with(
 /// every row the error of the single call. Without events the result is empty and
 /// the shared arguments are not checked.
 ///
+/// A panic in one event is not a row: it leaves this function.
+///
 /// [`locate_source_batch_parallel`] gives the same rows on several threads.
 pub fn locate_source_batch_serial<T: AsRef<[f64]>>(
     sensors: &[Sensor],

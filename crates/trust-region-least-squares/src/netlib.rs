@@ -1701,7 +1701,9 @@ fn dlasr_variable<const CONTRACT: bool>(
     }
 }
 
-/// LAPACK 3.12.1 `DBDSQR` (`UPLO = 'U'`, `NCC = 0`, `NCVT > 0`, `NRU > 0`).
+/// LAPACK 3.12.1 `DBDSQR` (`UPLO = 'U'`, `NCC = 0`). With `NCVT = NRU = 0` LAPACK
+/// computes the values by `DLASQ1` instead, with other last bits. This one keeps to
+/// the QR iteration, so that the values are the same with and without vectors.
 #[allow(clippy::too_many_arguments)]
 fn dbdsqr_upper<const CONTRACT: bool>(
     n: usize,
@@ -2685,9 +2687,14 @@ mod tests {
             (90, 33),
             (33, 90),
             (140, 70),
+            (130, 140),
+            (140, 130),
+            (129, 300),
+            (300, 129),
         ]);
         for (m, n) in shapes {
-            for kind in 0..6 {
+            // Above 128 the reductions are blocked too; one kind of matrix is enough there.
+            for kind in 0..if m.min(n) > 128 { 1 } else { 6 } {
                 let mut a: Vec<f64> = (0..m * n).map(|_| next()).collect();
                 match kind {
                     1 => a.iter_mut().for_each(|v| *v *= 1e-300),
