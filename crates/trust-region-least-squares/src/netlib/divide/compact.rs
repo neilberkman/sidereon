@@ -1,6 +1,8 @@
 //! DLASDA compact singular vectors, with DLASD6–DLASD8 secular updates.
 
-use super::{deflate, dlasdq, merge_order, secular, split_levels, BackendError, DLAMCH_E, SMALL};
+use super::{
+    deflate, dlasdq, merge_order, secular, split_levels, BackendError, Vectors, DLAMCH_E, SMALL,
+};
 use crate::netlib::{copysign_lapack, ddot, dlapy2, dlascl_general, dlaset, dnrm2, drot_in};
 
 pub(in crate::netlib) struct BidiagonalVectors {
@@ -245,7 +247,7 @@ fn compact_node(
         let vt = &mut out.vt[start..];
         dlaset('A', n, n, 0.0, 1.0, u, ldu);
         dlaset('A', m, m, 0.0, 1.0, vt, ldu);
-        dlasdq::<true>(extra_column, d, e, u, ldu, vt, ldu)?;
+        dlasdq::<true>(extra_column, d, e, u, ldu, vt, ldu, Vectors::Both)?;
         return Ok(Ends {
             first: vt[..m].to_vec(),
             last: vt[(m - 1) * ldu..(m - 1) * ldu + m].to_vec(),

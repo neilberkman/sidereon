@@ -4,6 +4,10 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `HostNumerics::singular_values` and `HostNumerics::singular_values_and_vt` give the parts of `HostNumerics::svd` that a caller reads, with the same bits and the same errors. `NetlibNumerics` leaves out the work for the other vectors; for every other backend the default methods call `svd`.
+
 ### Changed
 
 - `NetlibNumerics::svd` and `fortran_matvec` keep the work arrays of small matrices on the stack instead of the heap. The results are the same to the last bit.

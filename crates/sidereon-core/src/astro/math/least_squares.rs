@@ -48,6 +48,19 @@ impl HostNumerics for NetlibNumerics {
         HostNumerics::svd(&trust_region_least_squares::NetlibNumerics, a, m, n)
     }
 
+    fn singular_values(&self, a: &[f64], m: usize, n: usize) -> Result<Vec<f64>, BackendError> {
+        trust_region_least_squares::NetlibNumerics.singular_values(a, m, n)
+    }
+
+    fn singular_values_and_vt(
+        &self,
+        a: &[f64],
+        m: usize,
+        n: usize,
+    ) -> Result<(Vec<f64>, Vec<f64>), BackendError> {
+        trust_region_least_squares::NetlibNumerics.singular_values_and_vt(a, m, n)
+    }
+
     fn dot(&self, a: &[f64], b: &[f64]) -> Result<Option<f64>, BackendError> {
         trust_region_least_squares::NetlibNumerics.dot(a, b)
     }
@@ -482,7 +495,7 @@ fn covariance(
     }
 
     if variance_scale.is_finite() {
-        if let Ok((_, singular, vt)) = HostNumerics::svd(numerics, &row_major(jacobian), m, n) {
+        if let Ok((singular, vt)) = numerics.singular_values_and_vt(&row_major(jacobian), m, n) {
             let threshold = f64::EPSILON * m as f64 * singular[0];
             if singular[n - 1] > threshold {
                 if let Some(cov) = covariance_from_svd(numerics, &singular, &vt, n, variance_scale)
