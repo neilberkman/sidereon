@@ -959,3 +959,318 @@ fn glonass_satellites_take_the_squared_carrier_ratio() {
         assert_eq!(model.rows[0].sigma_flt_m, model.rows[1].sigma_flt_m);
     }
 }
+
+/// Points selected by each rule of ICAO Annex 10, 3.5.5.5.4, and refused, with the exact
+/// variances of `fixtures-generators/generate_sbas_grid_points.py`.
+const GRID_POINT_REFERENCE: &str = include_str!("fixtures/sbas_grid_points.json");
+
+#[derive(serde::Deserialize)]
+struct GridPointReference {
+    eps_iono_m: f64,
+    cases: Vec<GridPointCase>,
+}
+
+#[derive(serde::Deserialize)]
+struct GridPointCase {
+    name: String,
+    /// Whether the points that band 9 or 10 has are in its mask, and not in that of the
+    /// other band that has them.
+    polar_bands: bool,
+    /// Latitude, longitude and GIVEI: 15 "not monitored", 511 a delay "do not use", -1 a
+    /// point of a band whose delays were not sent.
+    points: Vec<(i32, i32, i32)>,
+    lat_deg: f64,
+    lon_deg: f64,
+    variance_m2: Option<String>,
+    degraded_variance_m2: Option<String>,
+}
+
+/// A position of a band's mask and its point.
+struct IgpLocation {
+    band: u8,
+    position: usize,
+    lat_deg: f64,
+    lon_deg: f64,
+}
+
+/// The points of every band: those a store lists for a mask of the band with every
+/// position up to its last one, whose delay messages carry the position as the delay.
+fn igp_locations() -> Vec<IgpLocation> {
+    let geo = sbas_prn_to_sat(120).expect("valid SBAS source");
+    let epoch = GnssWeekTow::new(TimeScale::Gpst, 2400, 0.0).expect("valid epoch");
+    let mut locations = Vec::new();
+    for (band, count) in [201, 201, 201, 201, 201, 201, 201, 201, 200, 192, 192]
+        .into_iter()
+        .enumerate()
+    {
+        let band = band as u8;
+        let mut store = SbasCorrectionStore::new();
+        let mask = SbasMessage::IgpMask(SbasIgpMask {
+            preamble: 0x53,
+            band_number: band,
+            iodi: 0,
+            mask: core::array::from_fn(|position| position < count),
+            reserved: SpareBits(vec![(0, 4), (0, 1)]),
+        });
+        store.ingest(&mask, geo, epoch).expect("ingest mask");
+        for block_id in 0..14_u8 {
+            let delays = SbasMessage::IonoDelays(SbasIonoDelays {
+                preamble: 0x53,
+                band_number: band,
+                block_id,
+                iodi: 0,
+                entries: core::array::from_fn(|index| SbasIgpDelay {
+                    vertical_delay: u16::from(block_id) * 15 + index as u16,
+                    givei: 3,
+                }),
+                reserved: SpareBits(vec![(0, 7)]),
+            });
+            store.ingest(&delays, geo, epoch).expect("ingest delays");
+        }
+        let grid = store.iono_grid(geo).expect("grid");
+        assert_eq!(grid.igps().len(), count, "band {band}");
+        locations.extend(grid.igps().iter().map(|point| IgpLocation {
+            band,
+            position: (point.vertical_delay_m / 0.125) as usize,
+            lat_deg: point.lat_deg,
+            lon_deg: point.lon_deg,
+        }));
+    }
+    locations
+}
+
+/// A store with the mask and the delays of `case`, G01 to G04 in its PRN mask and fast
+/// corrections at second 10 of week 2400.
+fn store_with_grid(
+    case: &GridPointCase,
+    locations: &[IgpLocation],
+) -> (SbasCorrectionStore, GnssSatelliteId) {
+    let (mut store, geo) = store_with_fast_corrections(1);
+    ingest_grid(&mut store, geo, case, locations);
+    (store, geo)
+}
+
+/// Ingest the masks of every band of `case`, then the delays.
+fn ingest_grid(
+    store: &mut SbasCorrectionStore,
+    geo: GnssSatelliteId,
+    case: &GridPointCase,
+    locations: &[IgpLocation],
+) {
+    let at = |tow_s| GnssWeekTow::new(TimeScale::Gpst, 2400, tow_s).expect("valid epoch");
+    // Without points in band 4, whose delays that store has.
+    let mut bands: std::collections::BTreeMap<u8, Vec<(usize, i32)>> =
+        [(4, Vec::new())].into_iter().collect();
+    for &(lat, lon, givei) in &case.points {
+        let location = locations
+            .iter()
+            .filter(|l| (l.lat_deg, l.lon_deg) == (f64::from(lat), f64::from(lon)))
+            .max_by_key(|l| (l.band >= 9) == case.polar_bands)
+            .expect("grid point");
+        bands
+            .entry(location.band)
+            .or_default()
+            .push((location.position, givei));
+    }
+    for (&band_number, points) in &mut bands {
+        points.sort_unstable();
+        let mut mask = [false; 201];
+        for &(position, _) in points.iter() {
+            mask[position] = true;
+        }
+        let message = SbasMessage::IgpMask(SbasIgpMask {
+            preamble: 0x53,
+            band_number,
+            iodi: 1,
+            mask,
+            reserved: SpareBits(vec![(0, 4), (0, 1)]),
+        });
+        store.ingest(&message, geo, at(10.0)).expect("ingest mask");
+    }
+    for (&band_number, points) in &bands {
+        if points.iter().any(|&(_, givei)| givei < 0) {
+            assert!(points.iter().all(|&(_, givei)| givei < 0), "{}", case.name);
+            continue;
+        }
+        for (block, points) in points.chunks(15).enumerate() {
+            let entries = core::array::from_fn(|index| match points.get(index) {
+                None => SbasIgpDelay::default(),
+                Some((_, 511)) => SbasIgpDelay {
+                    vertical_delay: 511,
+                    givei: 3,
+                },
+                Some(&(_, givei)) => SbasIgpDelay {
+                    vertical_delay: 16,
+                    givei: givei as u8,
+                },
+            });
+            let message = SbasMessage::IonoDelays(SbasIonoDelays {
+                preamble: 0x53,
+                band_number,
+                block_id: block as u8,
+                iodi: 1,
+                entries,
+                reserved: SpareBits(vec![(0, 7)]),
+            });
+            store
+                .ingest(&message, geo, at(10.0))
+                .expect("ingest delays");
+        }
+    }
+}
+
+#[test]
+fn grid_points_are_selected_from_the_mask() {
+    let reference: GridPointReference =
+        serde_json::from_str(GRID_POINT_REFERENCE).expect("fixture");
+    let locations = igp_locations();
+    assert_eq!(reference.cases.len(), 53);
+    for case in &reference.cases {
+        let name = &case.name;
+        let (store, geo) = store_with_grid(case, &locations);
+        let grid = store.iono_grid(geo).expect("grid");
+        let expected = |value: &Option<String>| -> Option<f64> {
+            value.as_ref().map(|text| text.parse().expect("decimal"))
+        };
+        let close = |got: Option<f64>, value: &Option<String>| match (got, expected(value)) {
+            (Some(got), Some(exact)) => {
+                assert!((got / exact - 1.0).abs() < 1.0e-12, "{name}: {got} {exact}");
+            }
+            (got, exact) => assert_eq!(got, exact, "{name}"),
+        };
+        for turn in [-360.0, 0.0, 360.0] {
+            close(
+                grid.variance_at_ipp(case.lat_deg, case.lon_deg + turn),
+                &case.variance_m2,
+            );
+        }
+
+        // A satellite in the zenith has its pierce point above the receiver, and the
+        // obliquity factor 1.
+        let receiver =
+            Wgs84Geodetic::new(case.lat_deg.to_radians(), case.lon_deg.to_radians(), 0.0)
+                .expect("receiver");
+        let geometry = ProtectionGeometry {
+            rows: vec![ProtectionRow {
+                id: gps(1),
+                line_of_sight: line_of_sight_from_az_el_deg(0.0, 90.0, receiver)
+                    .expect("line of sight"),
+                system: GnssSystem::Gps,
+                elevation_rad: core::f64::consts::FRAC_PI_2,
+            }],
+            receiver,
+            clock_systems: vec![GnssSystem::Gps],
+            ut1_degraded: None,
+        };
+        for (eps_iono_m, value) in [
+            (0.0, &case.variance_m2),
+            (reference.eps_iono_m, &case.degraded_variance_m2),
+        ] {
+            let model = SbasErrorModel::from_store(
+                &store,
+                geo,
+                &geometry,
+                &AirborneModel::aad_a(),
+                2400.0 * SECONDS_PER_WEEK + 11.0 - GPS_EPOCH_TO_J2000_S,
+                &DegradationParams {
+                    eps_iono_m,
+                    ..DegradationParams::none()
+                },
+            );
+            if value.is_none() {
+                assert_eq!(model, Err(SbasPlError::InvalidErrorModel), "{name}");
+            }
+            let sigma_m = model.ok().map(|model| model.rows[0].sigma_uire_m);
+            close(sigma_m.map(|sigma_m| sigma_m * sigma_m), value);
+        }
+
+        // The points of a grid made from its points are its mask. Whether band 9 is used
+        // is not visible from points that other bands have too.
+        let usable = case
+            .points
+            .iter()
+            .all(|(_, _, givei)| (0..15).contains(givei));
+        if usable && name != "c2 no point 30 degrees apart" {
+            let points = case.points.iter().map(|&(lat, lon, givei)| {
+                let variance_m2 = give_variance_m2_for_givei(givei as u8).expect("GIVE");
+                igp(f64::from(lat), f64::from(lon), variance_m2)
+            });
+            let listed = SbasIonoGrid::new(points.collect(), 0);
+            assert_eq!(
+                listed
+                    .variance_at_ipp(case.lat_deg, case.lon_deg)
+                    .map(f64::to_bits),
+                grid.variance_at_ipp(case.lat_deg, case.lon_deg)
+                    .map(f64::to_bits),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// A new mask counts for the selection at once: a point it adds has no delay so far, and a
+/// point it takes away is not selected.
+#[test]
+fn a_new_mask_changes_the_selected_points() {
+    let locations = igp_locations();
+    let case = |points: Vec<(i32, i32, i32)>| GridPointCase {
+        name: "new mask".to_string(),
+        polar_bands: false,
+        points,
+        lat_deg: 21.0,
+        lon_deg: 1.0,
+        variance_m2: None,
+        degraded_variance_m2: None,
+    };
+    let three = vec![(20, 0, 5), (25, 0, 5), (20, 5, 5)];
+    let (mut store, geo) = store_with_grid(&case(three.clone()), &locations);
+    let variance = |store: &SbasCorrectionStore| {
+        store
+            .iono_grid(geo)
+            .expect("grid")
+            .variance_at_ipp(21.0, 1.0)
+    };
+    assert_abs_diff(variance(&store).expect("variance"), 0.2994, 1.0e-15);
+    let mut set_mask = |points: &[(f64, f64)]| {
+        let mut mask = [false; 201];
+        for location in locations.iter().filter(|l| l.band == 4) {
+            mask[location.position] = points.contains(&(location.lat_deg, location.lon_deg));
+        }
+        let message = SbasMessage::IgpMask(SbasIgpMask {
+            preamble: 0x53,
+            band_number: 4,
+            iodi: 2,
+            mask,
+            reserved: SpareBits(vec![(0, 4), (0, 1)]),
+        });
+        let epoch = GnssWeekTow::new(TimeScale::Gpst, 2400, 11.0).expect("valid epoch");
+        store.ingest(&message, geo, epoch).expect("ingest mask");
+        variance(&store)
+    };
+    let points = [(20.0, 0.0), (25.0, 0.0), (20.0, 5.0), (25.0, 5.0)];
+    // The added point is the last of the mask, so the others keep their delays.
+    assert_eq!(set_mask(&points), None);
+    assert!(set_mask(&points[..3]).is_some());
+    assert_eq!(set_mask(&points[..2]), None);
+}
+
+/// The first delay message makes the grid, which then knows the masks of all bands sent
+/// before it. The points at 25 W are in band 3 and those at 20 W in band 4.
+#[test]
+fn the_first_delays_keep_the_masks_of_the_other_bands() {
+    let geo = sbas_prn_to_sat(120).expect("valid SBAS source");
+    let mut store = SbasCorrectionStore::new();
+    let case = GridPointCase {
+        name: "two bands".to_string(),
+        polar_bands: false,
+        points: vec![(20, -25, 5), (25, -25, 5), (20, -20, 5), (25, -20, 5)],
+        lat_deg: 22.5,
+        lon_deg: -22.5,
+        variance_m2: None,
+        degraded_variance_m2: None,
+    };
+    ingest_grid(&mut store, geo, &case, &igp_locations());
+    let grid = store.iono_grid(geo).expect("grid");
+    let variance_m2 = grid.variance_at_ipp(case.lat_deg, case.lon_deg);
+    assert_abs_diff(variance_m2.expect("variance"), 0.2994, 1.0e-15);
+}

@@ -8,6 +8,7 @@
 /// framed blocks. Lines holding no record are listed with their line numbers
 /// in [`SbasLog`], and invalid recognized records return errors.
 pub mod format;
+mod grid_points;
 
 /// Decode and encode SBAS body and CRC-framed wire blocks.
 ///
