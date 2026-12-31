@@ -387,7 +387,7 @@ pub struct EcomGeometry {
     /// The DYB axes built in Orekit's `ECOM2` order (`e_D`, `e_Y`, `e_B`).
     /// They have Orekit's bits also where the square of `Sun - satellite` or of
     /// `e_D x position`, in metres, is subnormal: an axis can be off from unit
-    /// length there.
+    /// length there, by up to about 40 % at the smallest squares.
     pub dyb: DybAxes,
     /// `du = u - u_s`, rad, in `[-pi, pi]` (Arnold et al. 2015, Sect. 4.2,
     /// eq. 5); `None` when `r x v = 0` or the Sun lies along the orbit normal.
