@@ -1041,6 +1041,25 @@ mod sampling_tests {
             assert_eq!(bits(&dop_rtklib(pairs, elevation_mask_rad)), zero);
             assert_eq!(try_dop_rtklib(pairs, elevation_mask_rad), Err(error));
         }
+
+        // Elevations of about 2^-1023 rad have a VDOP near the end of the
+        // binary64 range, and smaller ones have a VDOP beyond it.
+        let low = |elevation: f64| {
+            [0.0, 1.0, 2.0, 3.0]
+                .map(|quarter| [quarter * FRAC_PI_2, elevation * (1.0 + quarter % 2.0)])
+        };
+        let representable = low(f64::MIN_POSITIVE / 2.0);
+        let dop = dop_rtklib(&representable, 0.0);
+        assert!(dop.gdop > 8e307 && dop.gdop.is_finite());
+        assert_eq!(
+            bits(&try_dop_rtklib(&representable, 0.0).unwrap()),
+            bits(&dop)
+        );
+        for elevation in [f64::MIN_POSITIVE / 4.0, f64::from_bits(1)] {
+            let beyond = low(elevation);
+            assert_eq!(bits(&dop_rtklib(&beyond, 0.0)), zero);
+            assert_eq!(try_dop_rtklib(&beyond, 0.0), Err(DopError::Singular));
+        }
     }
 
     #[test]

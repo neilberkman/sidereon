@@ -425,9 +425,9 @@ pub fn dop(los: &[LineOfSight], weights: &[f64], receiver: Wgs84Geodetic) -> Res
 /// This calculation uses local ENU design rows directly. It also reports TDOP
 /// from the clock variance of the same inverse.
 ///
-/// A NaN elevation mask also produces zero DOPs. RTKLIB clamps a negative
-/// variance to a zero DOP. Use [`try_dop_rtklib`] to report each undefined
-/// DOP as an error.
+/// A NaN elevation mask and a DOP beyond the binary64 range also produce zero
+/// DOPs. RTKLIB clamps a negative variance to a zero DOP. Use
+/// [`try_dop_rtklib`] to report each undefined DOP as an error.
 pub fn dop_rtklib(azimuth_elevation_rad: &[[f64; 2]], elevation_mask_rad: f64) -> Dop {
     if elevation_mask_rad.is_nan() {
         return zero_dop();
@@ -618,8 +618,12 @@ fn rtklib_dop_from_rows(rows: &[[f64; 4]]) -> Result<(Dop, [f64; 4]), DopError> 
         core::array::from_fn(|i| libm::scalbn(sqrt(diagonal[i]), exponents[i]));
     let horizontal = libm::hypot(east, north);
     let position = libm::hypot(horizontal, up);
+    let gdop = libm::hypot(position, clock);
+    if !gdop.is_finite() {
+        return Err(DopError::Singular);
+    }
     let dop = Dop {
-        gdop: libm::hypot(position, clock),
+        gdop,
         pdop: position,
         hdop: horizontal,
         vdop: up,

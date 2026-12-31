@@ -166,3 +166,14 @@
 !/corpus/fuzz_tides/
 /corpus/fuzz_tides/*
 !/corpus/fuzz_tides/regression-component-sum-overflow
+
+# Positioning: angles whose DOPs are beyond the binary64 range.
+!/corpus/fuzz_positioning/
+/corpus/fuzz_positioning/*
+!/corpus/fuzz_positioning/all-inf-f64
+!/corpus/fuzz_positioning/all-nan-f64
+!/corpus/fuzz_positioning/empty
+!/corpus/fuzz_positioning/single-byte
+!/corpus/fuzz_positioning/valid-one-f64
+!/corpus/fuzz_positioning/valid-zero-bytes
+!/corpus/fuzz_positioning/regression-dop-rtklib-infinite-vdop
