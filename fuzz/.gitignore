@@ -157,3 +157,7 @@
 !/corpus/time_formats/valid-pre1972-step.txt
 !/corpus/time_formats/valid-utc-leap-second.txt
 !/corpus/time_formats/valid-year0-subatto.txt
+
+!/corpus/fuzz_tides/
+/corpus/fuzz_tides/*
+!/corpus/fuzz_tides/regression-component-sum-overflow

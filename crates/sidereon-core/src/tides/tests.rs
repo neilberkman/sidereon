@@ -536,3 +536,34 @@ fn the_tide_leap_second_table_equals_the_main_table_month_by_month() {
         }
     }
 }
+
+#[test]
+fn station_displacement_refuses_a_sum_beyond_the_binary64_range() {
+    use super::{
+        station_displacement_ecef_m, OceanLoadingBlq, StationDisplacementEpoch,
+        StationDisplacementOptions, StationDisplacementPosition,
+    };
+
+    let mut blq = OceanLoadingBlq {
+        amplitude_m: [[0.0; 11]; 3],
+        phase_deg: [[0.0; 11]; 3],
+    };
+    blq.amplitude_m[2][0] = 1.79e308;
+    blq.phase_deg[2][0] = 24.0;
+    let position = StationDisplacementPosition::from_ecef_m([6_378_137.0, 1.0, 1000.0])
+        .expect("station position");
+    let epoch = StationDisplacementEpoch::from_utc(2020, 1, 1, 12, 0, 0.0)
+        .with_polar_motion_arcsec(-1.79e308, 0.0);
+    let ocean = StationDisplacementOptions::default()
+        .with_solid_earth_tide(false)
+        .with_ocean_loading(Some(&blq));
+    let alone = station_displacement_ecef_m(position, epoch, ocean).expect("ocean loading alone");
+    assert!(alone.ecef_m.iter().all(|x| x.is_finite()));
+    assert_eq!(
+        station_displacement_ecef_m(position, epoch, ocean.with_pole_tide(true)),
+        Err(TideError::InvalidInput {
+            field: "displacement",
+            kind: TideInputErrorKind::NonFinite,
+        })
+    );
+}
