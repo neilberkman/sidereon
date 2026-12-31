@@ -369,9 +369,9 @@ mod search;
 pub use crate::orbit_scoring::attitude::OrbitAttitudeTrajectory;
 pub use block::{BeidouManufacturer, BeidouOrbitClass, GnssBlock, GnssBlockError};
 
-use crate::astro::math::ad::exact_collinear3;
+use crate::astro::math::ad::{exact_collinear3, ScaledVec3, Vec3};
 use crate::astro::math::fast_math::to_radians;
-use crate::astro::math::vec3::{cross3, norm3, sub3, unit3};
+use crate::astro::math::vec3::{cross3, dot3, norm3, sub3, unit3};
 use geometry::{wrap_pi, Context};
 use std::f64::consts::PI;
 
@@ -1081,7 +1081,7 @@ pub fn dyb_axes(
         if !vector.iter().all(|c| c.is_finite()) || !norm3(vector).is_finite() {
             return Err(GnssAttitudeError::NonFinite { field });
         }
-        if norm3(vector) == 0.0 {
+        if vector == [0.0; 3] {
             return Err(GnssAttitudeError::ZeroLength { field });
         }
     }
@@ -1092,9 +1092,28 @@ fn dyb_from(position: [f64; 3], sun: [f64; 3]) -> Option<DybAxes> {
     if exact_collinear3(position, sun) {
         return None;
     }
-    let e_r = unit3(position)?;
-    let d = unit3(sub3(sun, position))?;
-    let y = unit3(cross3(d, e_r))?;
+    let vector = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+    let components = |v: Vec3| [v.x, v.y, v.z];
+    let unit = |v: [f64; 3]| {
+        if dot3(v, v).is_normal() {
+            unit3(v)
+        } else {
+            geometry::unit_vector(vector(v)).map(components)
+        }
+    };
+    let e_r = unit(position)?;
+    let d = unit(sub3(sun, position))?;
+    let cross = cross3(d, e_r);
+    let y = if dot3(cross, cross) > geometry::NEAR_PARALLEL_SINE_SQUARED {
+        unit3(cross)?
+    } else {
+        // `(sun - position) x position` is `sun x position`, which does not
+        // carry the rounding of the difference.
+        ScaledVec3::from_vec3(vector(sun))
+            .cross(ScaledVec3::from_vec3(vector(position)))
+            .normalize()
+            .map(|(y, _)| components(y))?
+    };
     Some(DybAxes {
         d,
         y,

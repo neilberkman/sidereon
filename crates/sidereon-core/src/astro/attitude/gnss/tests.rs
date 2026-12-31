@@ -10214,3 +10214,193 @@ fn orekit_turn_survives_underflowing_position_norm() {
         );
     }
 }
+
+/// The largest departure of `axes` from an orthonormal set.
+fn orthonormality_error(axes: [[f64; 3]; 3]) -> f64 {
+    let mut largest = 0.0_f64;
+    for (i, &a) in axes.iter().enumerate() {
+        for (j, &b) in axes.iter().enumerate() {
+            let expected = if i == j { 1.0 } else { 0.0 };
+            let error = (dot3(a, b) - expected).abs();
+            assert!(error.is_finite(), "{axes:?}");
+            largest = largest.max(error);
+        }
+    }
+    largest
+}
+
+#[test]
+fn dyb_axes_are_orthonormal_near_the_radial_sun_and_at_extreme_magnitudes() {
+    let position = [2.0e7, 1.0e7, 1.3e7];
+    for (position, sun) in [
+        // A Sun 1e-13 to 1e-4 of the distance off the radial direction.
+        (position, [2.0e11, 1.0e11, 1.3e11 + 0.01]),
+        (position, [2.0e11, 1.0e11 + 1.0e3, 1.3e11]),
+        (position, [2.0e11 + 1.0e7, 1.0e11, 1.3e11]),
+        // The square of the cross product of the unit vectors is subnormal.
+        (
+            [
+                -41_255_401_008_762.48,
+                1.038_785_615_264_570_5e-13,
+                -2.998_901_011_677_91e148,
+            ],
+            [1.038_785_615_260_256_2e-13; 3],
+        ),
+        // So are the squares of the vectors themselves, or they are zero.
+        ([1.0e-160, 2.0e-160, 0.0], [3.0e-160, 0.0, 1.0e-160]),
+        ([1.0e-165, 2.0e-165, 0.0], [3.0e-165, 0.0, 1.0e-165]),
+    ] {
+        let dyb = dyb_axes(position, sun).expect("DYB axes");
+        assert!(
+            orthonormality_error([dyb.d, dyb.y, dyb.b]) <= 1.0e-12,
+            "{dyb:?}"
+        );
+        // Y is the direction of `sun x position`.
+        let y = super::geometry::unit_cross(
+            Vec3::new(sun[0], sun[1], sun[2]),
+            Vec3::new(position[0], position[1], position[2]),
+        )
+        .expect("unit normal");
+        assert!(dot3(dyb.y, [y.x, y.y, y.z]) > 1.0 - 1.0e-12, "{dyb:?}");
+        let sample = AttitudeSample {
+            position_m: position,
+            velocity_m_s: [-position[1], position[0], position[2]],
+            sun_position_m: sun,
+        };
+        if let Ok(eval) = gnss_attitude_with_turn_timing(
+            &GnssAttitudeLaw::OrbitNormal,
+            &|_: f64| Some(sample),
+            0.0,
+            TurnTiming::Geometric,
+        ) {
+            assert_eq!(eval.dyb, Some(dyb));
+        }
+    }
+    assert_eq!(
+        dyb_axes([0.0; 3], position),
+        Err(GnssAttitudeError::ZeroLength {
+            field: "position_m"
+        })
+    );
+    assert_eq!(
+        dyb_axes(position, position),
+        Err(GnssAttitudeError::ZeroLength {
+            field: "sun_position_m - position_m"
+        })
+    );
+}
+
+#[test]
+fn dyb_axes_exist_unless_the_sun_is_exactly_radial() {
+    // The plain product of the unit vectors is zero for this Sun, a rounded
+    // multiple of the position.
+    let position = [
+        3_427_801.697_825_307_5,
+        -25_034_173.146_720_99,
+        -8_183_761.383_396_977,
+    ];
+    let sun = [
+        20_315_911_228.613_575,
+        -148_372_655_178.154_08,
+        -48_503_555_467.263_214,
+    ];
+    let dyb = dyb_axes(position, sun).expect("a Sun off the radial direction");
+    assert!(orthonormality_error([dyb.d, dyb.y, dyb.b]) <= 1.0e-12);
+    assert_eq!(
+        dyb_axes(position, position.map(|x| 8192.0 * x)),
+        Err(GnssAttitudeError::DegenerateGeometry { t_s: None })
+    );
+}
+
+#[test]
+fn nominal_axes_are_orthonormal_for_nearly_radial_motion_toward_the_sun() {
+    let position = [
+        -10_508_463.080_710_577,
+        16_923_247.921_734_23,
+        17_567_284.464_619_48,
+    ];
+    let along = [1.0, 0.5, 0.25];
+    let mut cases = vec![(
+        position,
+        [
+            -1_186.949_883_579_362_2,
+            1_911.511_418_460_069_8,
+            1_984.256_508_383_277_8,
+        ],
+    )];
+    for off_radial in [1.0e-3, 1.0e-6, 1.0e-9, 1.0e-12, 1.0e-15] {
+        cases.push((
+            position,
+            std::array::from_fn(|k| 1.0e-4 * position[k] + 3.0e3 * off_radial * along[k]),
+        ));
+    }
+    // The square of the position is subnormal.
+    cases.push(([1.0e-160, 2.0e-160, 0.0], [0.0, 1.0e80, 1.0e80]));
+    for (position, velocity) in cases {
+        for factor in [8192.0, -8192.0] {
+            let sun = position.map(|x| factor * x);
+            let nominal = nominal_yaw(position, velocity, sun).expect("nominal yaw");
+            let error = orthonormality_error([nominal.body_x, nominal.body_y, nominal.body_z]);
+            assert!(error <= 1.0e-12, "{error:e} {nominal:?}");
+            assert!(nominal.beta_rad.abs() <= 1.0e-12, "{nominal:?}");
+        }
+    }
+}
+
+#[test]
+fn body_axes_are_orthonormal_for_nearly_radial_motion() {
+    let nearly_equal = AttitudeSample {
+        position_m: [
+            1.038_785_615_260_263_8e-13,
+            1.038_785_894_781_128_8e-13,
+            1.038_785_615_260_256_2e-13,
+        ],
+        velocity_m_s: [
+            1.038_785_615_260_256_2e-13,
+            1.038_785_615_260_256_2e-13,
+            1.038_785_570_791_026_5e-13,
+        ],
+        sun_position_m: [
+            1.038_785_615_260_256_2e-13,
+            1.038_785_615_260_256_2e-13,
+            1.127_838_324_939_991_8e45,
+        ],
+    };
+    // The square of `position x (position x velocity)` is subnormal.
+    let subnormal = AttitudeSample {
+        position_m: [
+            6.544_045_582_212_246e-125,
+            6.544_045_582_212_246e-125,
+            1.504_148_504_470_177e-25,
+        ],
+        velocity_m_s: [
+            6.544_045_582_212_246e-125,
+            6.544_045_582_212_246e-125,
+            1.447_985_957_716_078_7e-12,
+        ],
+        sun_position_m: [
+            1.038_785_615_260_256_2e-13,
+            3.151_427_006_086_044e-11,
+            1.057_412_577_067_704_7e-13,
+        ],
+    };
+    // An orbit radius with a velocity 1e-7 rad off the radial direction.
+    let radial = AttitudeSample {
+        position_m: [2.0e7, 1.0e7, 1.3e7],
+        velocity_m_s: [2.0e3, 1.0e3, 1.3e3 + 2.0e-4],
+        sun_position_m: [1.0e11, -9.0e10, 3.0e10],
+    };
+    for sample in [nearly_equal, subnormal, radial] {
+        for timing in [TurnTiming::Geometric, TurnTiming::OrekitSingleEpoch] {
+            let eval = gnss_attitude_with_turn_timing(
+                &GnssAttitudeLaw::OrbitNormal,
+                &|_: f64| Some(sample),
+                0.0,
+                timing,
+            )
+            .expect("orbit-normal attitude");
+            let error = orthonormality_error([eval.body_x, eval.body_y, eval.body_z]);
+            assert!(error <= 1.0e-12, "{timing:?} {error:e} {eval:?}");
+        }
+    }
+}

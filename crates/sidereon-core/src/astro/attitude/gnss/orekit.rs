@@ -165,12 +165,7 @@ pub(super) fn nominal(
     let sun_normal = match super::geometry::unit_cross(sun, p) {
         Some(unit) => unit,
         None if geometric => {
-            let nominal = super::geometry::rtklib_nominal_yaw(
-                sample.position_m,
-                sample.velocity_m_s,
-                sample.sun_position_m,
-            )
-            .ok_or_else(error)?;
+            let nominal = super::geometry::radial_sun_nominal_yaw(sample).ok_or_else(error)?;
             return Ok(Orientation {
                 yaw: super::wrap_pi(nominal.yaw_rad - PI),
                 axes: [nominal.x, nominal.y, nominal.e_r].map(|axis| axis.map(|x| -x)),
