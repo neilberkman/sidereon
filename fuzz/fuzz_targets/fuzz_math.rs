@@ -9,7 +9,7 @@ use nalgebra::DVector;
 use sidereon_core::astro::math::{
     least_squares::{
         cost, fd_steps, jacobian_2point, solve_trf, solve_trf_with, LeastSquaresProblem,
-        SolveOptions, TrustRegionSolve,
+        NetlibNumerics, SolveOptions, TrustRegionSolve,
     },
     linear, mat3, robust, vec3,
 };
@@ -19,9 +19,10 @@ use trust_region_least_squares::numdiff::{
     compute_absolute_step_2point_with_diff_step, compute_absolute_step_2point_with_x_scale,
 };
 use trust_region_least_squares::trf::{
-    jacobian_2point_with_step, jacobian_2point_with_x_scale, solve_lsq_trust_region_lmpar,
-    trf_solve, trf_solve_2point, trf_solve_with_options, DiffStep, FiniteDiffScaling, TrfOptions,
-    TrfResult, TrfSolveOptions, TrustRegionSubproblem, XScale,
+    jacobian_2point as trf_jacobian_2point, jacobian_2point_with_step,
+    jacobian_2point_with_x_scale, solve_lsq_trust_region_lmpar, trf_no_bounds, trf_solve,
+    trf_solve_2point, trf_solve_with_options, DiffStep, FiniteDiffScaling, TrfOptions, TrfResult,
+    TrfSolveOptions, TrustRegionSubproblem, XScale,
 };
 
 #[derive(Debug, Arbitrary)]
@@ -430,6 +431,99 @@ fuzz_target!(|data: &[u8]| {
         solve_trf_with(&problem, &opts, TrustRegionSolve::OwnedGaussianFirstTie),
     );
 
+    let trf_m = rows.max(n);
+    let trf_x0: Vec<f64> = (0..n).map(|idx| bvec[idx]).collect();
+    let loss = match input.dims[0] >> 4 & 7 {
+        0 => Loss::Linear,
+        1 => Loss::SoftL1,
+        2 => Loss::Huber,
+        3 => Loss::Cauchy,
+        _ => Loss::Arctan,
+    };
+    let x_scale = match input.dims[1] >> 4 & 3 {
+        0 => XScale::Unit,
+        1 => XScale::Jac,
+        _ => XScale::Values(
+            (0..n)
+                .map(|idx| {
+                    input
+                        .weights
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(input.scalars[idx % 12])
+                })
+                .collect(),
+        ),
+    };
+    let trf_opts = TrfOptions {
+        ftol: input.scalars[7],
+        xtol: input.scalars[8],
+        gtol: input.scalars[6],
+        max_nfev: Some(bounded_usize(input.dims[3], 1, 8)),
+        x_scale,
+        loss,
+        f_scale: input.scalars[11],
+    };
+    let trf_a: Vec<f64> = (0..trf_m * n)
+        .map(|idx| {
+            input
+                .values
+                .get(idx)
+                .copied()
+                .unwrap_or(input.scalars[idx % 12])
+        })
+        .collect();
+    let trf_b: Vec<f64> = (0..trf_m)
+        .map(|idx| {
+            input
+                .rhs
+                .get(idx)
+                .copied()
+                .unwrap_or(input.scalars[(idx + 3) % 12])
+        })
+        .collect();
+    let nonlinear = input.dims[2] & 16 != 0;
+    let quad = input.scalars[4];
+    let eval_residual = |x: &[f64], out: &mut Vec<f64>| {
+        out.clear();
+        for i in 0..trf_m {
+            let mut sum = trf_b[i];
+            for (j, &xj) in x.iter().enumerate() {
+                sum += trf_a[i * n + j] * xj;
+                if nonlinear {
+                    sum += quad * xj * xj;
+                }
+            }
+            out.push(sum);
+        }
+    };
+    let mut trf_fun = |x: &[f64], out: &mut Vec<f64>| eval_residual(x, out);
+    let mut jac_scratch = Vec::new();
+    let mut trf_jac = |x: &[f64], f: &[f64], out: &mut Vec<f64>| {
+        let mut inner = |px: &[f64], pout: &mut Vec<f64>| eval_residual(px, pout);
+        let _ = trf_jacobian_2point(&mut inner, x, f, out, &mut jac_scratch);
+    };
+    if let Ok(report) = trf_no_bounds(
+        &mut trf_fun,
+        &mut trf_jac,
+        &trf_x0,
+        &NetlibNumerics,
+        &trf_opts,
+    ) {
+        assert_eq!(report.x.len(), n);
+        assert_eq!(report.fun.len(), trf_m);
+        assert_eq!(report.jac.len(), trf_m * n);
+        assert_eq!(report.grad.len(), n);
+        assert!((0..=4).contains(&report.status));
+        assert!(report.nfev >= 1);
+        assert!(report.cost >= 0.0 && report.cost.is_finite());
+        assert!(report.optimality >= 0.0 && report.optimality.is_finite());
+        assert_all_finite("trf_no_bounds::x", report.x.iter().copied());
+        assert_all_finite("trf_no_bounds::fun", report.fun.iter().copied());
+        assert_all_finite("trf_no_bounds::jac", report.jac.iter().copied());
+        assert_all_finite("trf_no_bounds::grad", report.grad.iter().copied());
+    }
+
     let residuals = cap_vec(input.values.clone(), MAX_VEC);
     assert_ok_finite_or_err("robust::median", robust::median(&residuals));
     assert_ok_finite_or_err(
@@ -597,9 +691,7 @@ fuzz_target!(|data: &[u8]| {
     let raw_f0: Vec<f64> = (0..rows)
         .map(|i| input.rhs.get(i).copied().unwrap_or(input.scalars[i % 12]))
         .collect();
-    let raw_scale: Vec<f64> = (0..n)
-        .map(|i| input.scalars[(i + 2) % 12])
-        .collect();
+    let raw_scale: Vec<f64> = (0..n).map(|i| input.scalars[(i + 2) % 12]).collect();
     let raw_ds = match input.dims[1] % 3 {
         0 => DiffStep::Default,
         1 => DiffStep::Scalar(input.scalars[3]),
@@ -608,8 +700,7 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(h) = compute_absolute_step_2point_with_diff_step(&raw_ds, &raw_x0, &raw_f0) {
         assert_all_finite("numdiff::compute_absolute_step_2point_with_diff_step", h);
     }
-    if let Ok(h) =
-        compute_absolute_step_2point_with_x_scale(&raw_ds, &raw_scale, &raw_x0, &raw_f0)
+    if let Ok(h) = compute_absolute_step_2point_with_x_scale(&raw_ds, &raw_scale, &raw_x0, &raw_f0)
     {
         assert_all_finite("numdiff::compute_absolute_step_2point_with_x_scale", h);
     }
@@ -626,13 +717,9 @@ fuzz_target!(|data: &[u8]| {
             ad.jacobian,
         );
     }
-    if let Ok(ad) = approx_derivative_2point_with_x_scale(
-        &raw_x0,
-        &raw_f0,
-        &raw_ds,
-        &raw_scale,
-        raw_fd_fun,
-    ) {
+    if let Ok(ad) =
+        approx_derivative_2point_with_x_scale(&raw_x0, &raw_f0, &raw_ds, &raw_scale, raw_fd_fun)
+    {
         assert_all_finite("numdiff::approx_derivative_2point_with_x_scale h", ad.h);
         assert_all_finite(
             "numdiff::approx_derivative_2point_with_x_scale jac",

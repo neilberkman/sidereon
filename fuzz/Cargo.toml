@@ -469,5 +469,19 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "fuzz_integrity"
+path = "fuzz_targets/fuzz_integrity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_tides"
+path = "fuzz_targets/fuzz_tides.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
 members = ["."]

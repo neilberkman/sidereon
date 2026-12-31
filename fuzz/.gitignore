@@ -158,16 +158,41 @@
 !/corpus/time_formats/valid-utc-leap-second.txt
 !/corpus/time_formats/valid-year0-subatto.txt
 
+# ECOM: a nearly radial Sun whose product with the position has a subnormal square.
+!/corpus/ecom_srp/
+/corpus/ecom_srp/*
+!/corpus/ecom_srp/radial-sun-subnormal-cross
+
+# Integrity: ARAIM of one and two constellations with default and stated
+# budgets, overrides, the largest bias and a repeated satellite, a subnormal
+# chi-square probability, and values whose result is not representable.
 !/corpus/fuzz_integrity/
 /corpus/fuzz_integrity/*
+!/corpus/fuzz_integrity/gps-galileo
+!/corpus/fuzz_integrity/largest-bias
+!/corpus/fuzz_integrity/satellite-named-twice
+!/corpus/fuzz_integrity/stated-budgets-overrides
+!/corpus/fuzz_integrity/subnormal-tail
+!/corpus/fuzz_integrity/zero-horizontal-budget
+!/corpus/fuzz_integrity/regression-large-bias-hpl-overflow
 !/corpus/fuzz_integrity/regression-add-model-sigma-overflow
 !/corpus/fuzz_integrity/regression-reliability-noncentrality-overflow
 
+# Tides: station displacements with BLQ text of no, one and two stations, the last
+# hour of a day, year 0, and amplitudes near the end of the binary64 range.
 !/corpus/fuzz_tides/
 /corpus/fuzz_tides/*
+!/corpus/fuzz_tides/all-components
+!/corpus/fuzz_tides/blq-comments-only
+!/corpus/fuzz_tides/blq-two-stations
+!/corpus/fuzz_tides/end-of-day
+!/corpus/fuzz_tides/ocean-loading
+!/corpus/fuzz_tides/year-0
+!/corpus/fuzz_tides/regression-large-amplitude-overflow
 !/corpus/fuzz_tides/regression-component-sum-overflow
 
-# Positioning: angles whose DOPs are beyond the binary64 range.
+# Positioning: angles whose RTKLIB normal matrix has an inverse near the end of
+# the binary64 range, and angles whose DOPs are beyond it.
 !/corpus/fuzz_positioning/
 /corpus/fuzz_positioning/*
 !/corpus/fuzz_positioning/all-inf-f64
@@ -176,4 +201,28 @@
 !/corpus/fuzz_positioning/single-byte
 !/corpus/fuzz_positioning/valid-one-f64
 !/corpus/fuzz_positioning/valid-zero-bytes
+!/corpus/fuzz_positioning/regression-dop-rtklib-overflow
 !/corpus/fuzz_positioning/regression-dop-rtklib-infinite-vdop
+
+# Mathematics: trust-region steps of singular systems, and a residual whose
+# difference quotients overflow.
+!/corpus/fuzz_math/
+/corpus/fuzz_math/*
+!/corpus/fuzz_math/lmpar-small-singular-values-times-large-residual
+!/corpus/fuzz_math/lmpar-subnormal-singular-value-times-large-residual
+!/corpus/fuzz_math/lmpar-tiny-singular-value-times-large-residual
+!/corpus/fuzz_math/all-inf-f64
+!/corpus/fuzz_math/all-nan-f64
+!/corpus/fuzz_math/empty
+!/corpus/fuzz_math/single-byte
+!/corpus/fuzz_math/valid-one-f64
+!/corpus/fuzz_math/valid-zero-bytes
+!/corpus/fuzz_math/regression-trf-nonfinite-jacobian
+
+# SP3: made-up BeiDou records, a CODE arc with GPS clocks for the RTKLIB
+# interpolation, and a minimal file.
+!/corpus/sp3_parse/
+/corpus/sp3_parse/*
+!/corpus/sp3_parse/valid-made-up-bds-trim.sp3
+!/corpus/sp3_parse/valid-gps-clock-arc.sp3
+!/corpus/sp3_parse/valid-minimal-sp3c.sp3

@@ -7,12 +7,16 @@ use std::sync::OnceLock;
 use arbitrary::Arbitrary;
 use compute_common::*;
 use libfuzzer_sys::fuzz_target;
+use sidereon_core::astro::frames::{EarthOrientation, Iers2010EarthOrientationProvider};
 use sidereon_core::astro::time::model::{Instant, TimeScale};
+use sidereon_core::astro::time::ValidityMode;
 use sidereon_core::ephemeris::Sp3;
 use sidereon_core::orbit_scoring::{
     inertial_velocity_from_earth_fixed, rtn_components, rtn_length_check_applies, score_orbit,
-    ClockDatum, ErrorStats, GapPolicy, OrbitRegime, OrbitScoreOptions, OrbitTrajectory,
-    RtnComponents, ScoreEpochs, SisreWeights, TrajectorySample, TriadVelocity,
+    score_orbit_with_earth_orientation, score_orbit_with_hermite_reference, tnw_components,
+    ClockDatum, ErrorStats, GapPolicy, OrbitRegime, OrbitScoreOptions, OrbitSource,
+    OrbitTrajectory, PredictedSp3, RtnComponents, ScoreEpochs, SisreWeights, TrajectorySample,
+    TriadVelocity,
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
@@ -69,33 +73,6 @@ fn stats_values(stats: Option<ErrorStats>) -> Vec<f64> {
     stats.map_or_else(Vec::new, |s| vec![s.rms_m, s.mean_m, s.max_abs_m])
 }
 
-fn assert_rotation_length(difference: [f64; 3], components: [f64; 3]) {
-    // Compare lengths in units of the largest input component so that even
-    // lengths above f64::MAX fit. In addition to their relative roundoff,
-    // the fourteen operations per component in Orekit's Rotation.applyTo
-    // can round subnormal results by half a unit each. The factor of two
-    // within the formula yields up to 13.5 units per component and 24 for
-    // the length.
-    let largest = difference.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
-    if largest == 0.0 {
-        assert!(
-            components.iter().all(|&c| c == 0.0),
-            "orbit_scoring::rtn_components of a zero difference {components:?}"
-        );
-    } else {
-        let length = |v: [f64; 3]| {
-            let unit = v.map(|c| c / largest);
-            (unit[0] * unit[0] + unit[1] * unit[1] + unit[2] * unit[2]).sqrt()
-        };
-        let (before, after) = (length(difference), length(components));
-        let floor = 24.0 * f64::from_bits(1) / largest;
-        assert!(
-            (after - before).abs() <= 1.0e-12 * before + floor,
-            "orbit_scoring::rtn_components length {before:e} -> {after:e} in units of {largest:e}"
-        );
-    }
-}
-
 fuzz_target!(|data: &[u8]| {
     let Some(input) = fuzz_input::<Input>(data) else {
         return;
@@ -110,7 +87,16 @@ fuzz_target!(|data: &[u8]| {
         // or round to zero. Its bits are still the reference in that case,
         // so only check that the components are finite.
         if rtn_length_check_applies(input.position_m, input.velocity_m_s) {
-            assert_rotation_length(input.difference_m, components);
+            assert_rotation_length("rtn_components", input.difference_m, components, 24.0);
+        }
+    }
+    if let Ok(tnw) = tnw_components(input.difference_m, input.position_m, input.velocity_m_s) {
+        assert_all_finite("orbit_scoring::tnw_components", tnw);
+        // The TNW frame of a state and the QSW frame with the position and
+        // velocity exchanged differ in signs alone, so they have the same
+        // subnormal and overflowing intermediates.
+        if rtn_length_check_applies(input.velocity_m_s, input.position_m) {
+            assert_rotation_length("tnw_components", input.difference_m, tnw, 24.0);
         }
     }
     if let Ok(velocity) = inertial_velocity_from_earth_fixed(input.position_m, input.velocity_m_s) {
@@ -134,7 +120,7 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    let samples: Vec<TrajectorySample> = cap_vec(input.samples, MAX_OBS)
+    let mut samples: Vec<TrajectorySample> = cap_vec(input.samples, MAX_OBS)
         .into_iter()
         .filter_map(|sample| {
             Some(TrajectorySample {
@@ -145,15 +131,51 @@ fuzz_target!(|data: &[u8]| {
             })
         })
         .collect();
-    let Ok(trajectory) = OrbitTrajectory::new("IGc20", gpst(input.origin_offset_s), samples) else {
-        return;
-    };
-    let satellites: Vec<GnssSatelliteId> = cap_vec(input.satellites, MAX_EPOCHS)
+    let mut satellites: Vec<GnssSatelliteId> = cap_vec(input.satellites, MAX_EPOCHS)
         .into_iter()
         .filter_map(gps)
         .collect();
+    if samples.is_empty() {
+        let satellite = *reference()
+            .states_at(1)
+            .expect("GPS epoch")
+            .keys()
+            .next()
+            .expect("GPS record");
+        if let Ok(state) = reference().state(satellite, 1) {
+            let source = PredictedSp3::with_cutoff(reference(), gpst(0)).expect("GPS cutoff");
+            let record = source
+                .state_at_record_j2000_s(satellite, (REFERENCE_START_S + 900) as f64)
+                .expect("GPS record at its epoch");
+            assert_eq!(
+                record.position_ecef_m.map(f64::to_bits),
+                state.position.as_array().map(f64::to_bits)
+            );
+            assert_eq!(
+                record.clock_s.map(f64::to_bits),
+                state.clock_s.map(f64::to_bits)
+            );
+            satellites.push(satellite);
+            samples.push(TrajectorySample {
+                satellite,
+                epoch: gpst(900),
+                position_ecef_m: std::array::from_fn(|i| {
+                    state.position.as_array()[i] + input.difference_m[i]
+                }),
+                clock_s: state.clock_s,
+            });
+        }
+    }
+    let Ok(trajectory) = OrbitTrajectory::new("IGc20", gpst(input.origin_offset_s), samples) else {
+        return;
+    };
 
-    let mut options = OrbitScoreOptions::new(cap_vec(input.edges_s, MAX_VEC));
+    let edges = if input.edges_s.is_empty() {
+        vec![0.0, 900.0, 18_000.0]
+    } else {
+        cap_vec(input.edges_s, MAX_VEC)
+    };
+    let mut options = OrbitScoreOptions::new(edges);
     options.velocity_half_step_s = input.velocity_half_step_s;
     if input.earth_fixed_triad {
         options.triad = TriadVelocity::EarthFixed;
@@ -168,7 +190,32 @@ fuzz_target!(|data: &[u8]| {
         options.epochs = ScoreEpochs::Instants(trajectory.epochs());
     }
 
-    if let Ok(report) = score_orbit(&trajectory, reference(), &satellites, &options) {
+    let provider = Iers2010EarthOrientationProvider::new(vec![]).expect("empty EOP series");
+    let provider = if input.refuse_gaps {
+        provider
+    } else {
+        provider.with_validity(ValidityMode::Permissive)
+    };
+    for report in [
+        score_orbit(&trajectory, reference(), &satellites, &options),
+        score_orbit_with_earth_orientation(
+            &trajectory,
+            reference(),
+            &satellites,
+            &options,
+            &provider,
+        ),
+        score_orbit_with_hermite_reference(
+            &trajectory,
+            reference(),
+            &satellites,
+            &options,
+            (!input.earth_fixed_triad).then_some(&EarthOrientation::from_instant as &_),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    {
         let coverage = report.coverage;
         assert_eq!(
             coverage.epochs,
@@ -180,6 +227,19 @@ fuzz_target!(|data: &[u8]| {
                 + coverage.reference_satellite_missing
                 + coverage.reference_epoch_missing,
             "orbit_scoring::score_orbit coverage"
+        );
+        assert!(coverage.clocked <= coverage.scored);
+        assert!(report
+            .horizon_bin_edges_s
+            .windows(2)
+            .all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            report
+                .per_satellite
+                .iter()
+                .map(|s| s.satellite)
+                .collect::<Vec<_>>(),
+            satellites
         );
         let bins = report
             .per_satellite
