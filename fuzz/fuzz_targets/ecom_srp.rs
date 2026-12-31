@@ -3,7 +3,7 @@
 mod compute_common;
 
 use arbitrary::Arbitrary;
-use compute_common::{assert_all_finite, assert_rotation};
+use compute_common::assert_rotation;
 use core::f64::consts::PI;
 use libfuzzer_sys::fuzz_target;
 use nalgebra::Vector3;
@@ -105,7 +105,7 @@ fuzz_target!(|input: Input| {
     if let Ok(g) = ecom_geometry_with_shadow(r, v, s, moon_opt, earth_model) {
         assert!((0.0..=1.0).contains(&g.lighting_ratio), "{g:?}");
         // The axes have Orekit's bits, also from a squared norm that lost
-        // digits below the normal range. Any other axes are orthonormal.
+        // digits below the normal range. Only the lengths are off there.
         let position_m = input.position.map(|x| x * 1000.0);
         let relative_m = std::array::from_fn(|k| input.sun[k] * 1000.0 - position_m[k]);
         if [relative_m, cross(g.dyb.d, position_m)]
@@ -114,7 +114,11 @@ fuzz_target!(|input: Input| {
         {
             assert_rotation("ECOM axes", [g.dyb.d, g.dyb.y, g.dyb.b], 1.0e-12);
         } else {
-            assert_all_finite("ECOM axes", [g.dyb.d, g.dyb.y, g.dyb.b].concat());
+            let directions = [g.dyb.d, g.dyb.y, g.dyb.b].map(|axis| {
+                let length = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+                axis.map(|x| x / length)
+            });
+            assert_rotation("ECOM axis directions", directions, 1.0e-12);
         }
         for angle in [g.delta_u_rad, g.argument_of_latitude_rad]
             .into_iter()
