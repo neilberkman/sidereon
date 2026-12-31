@@ -4084,11 +4084,14 @@ fn ionex_pierce_point_through_a_pole_gives_a_value() {
     for az_deg in [0.0_f64, 45.0, 90.0, 179.0, 180.0, 270.0, 359.0] {
         for el_deg in [1.0_f64, 5.0, 30.0, 89.0, 90.0] {
             for lat_deg in [89.999_999_f64, 90.0, -90.0] {
-                let geom = super::slant::pierce_point(
-                    lat_deg.to_radians(),
-                    0.0,
-                    az_deg.to_radians(),
-                    el_deg.to_radians(),
+                let geom = super::slant::ionex_pierce_point(
+                    &PierceLineOfSight {
+                        lat_rad: lat_deg.to_radians(),
+                        lon_rad: 0.0,
+                        height_m: 0.0,
+                        az_rad: az_deg.to_radians(),
+                        el_rad: el_deg.to_radians(),
+                    },
                     6371.0,
                     450.0,
                 );
@@ -4100,19 +4103,19 @@ fn ionex_pierce_point_through_a_pole_gives_a_value() {
         }
     }
 
-    // Straight up from a pole the pierce point stays on the pole, and takes the
-    // receiver's meridian. The quotient the other branch forms divides a sine
-    // of about -5.7e-17 by a cosine of about 6.1e-17, which gives about -0.93
-    // and an arcsine 69 degrees round the pole, so a meridian read back
-    // unchanged is this branch's own answer and not the general one.
+    // Straight up from a pole the pierce point stays on the pole, on some
+    // meridian, all of which meet there.
     for lat_deg in [90.0_f64, -90.0] {
         for lon_deg in [0.0_f64, 40.0, -125.0] {
             for az_deg in [0.0_f64, 90.0, 180.0, 270.0] {
-                let geom = super::slant::pierce_point(
-                    lat_deg.to_radians(),
-                    lon_deg.to_radians(),
-                    az_deg.to_radians(),
-                    core::f64::consts::FRAC_PI_2,
+                let geom = super::slant::ionex_pierce_point(
+                    &PierceLineOfSight {
+                        lat_rad: lat_deg.to_radians(),
+                        lon_rad: lon_deg.to_radians(),
+                        height_m: 0.0,
+                        az_rad: az_deg.to_radians(),
+                        el_rad: core::f64::consts::FRAC_PI_2,
+                    },
                     6371.0,
                     450.0,
                 );
@@ -4121,10 +4124,7 @@ fn ionex_pierce_point_through_a_pole_gives_a_value() {
                     (geom.phi_ipp_deg - lat_deg).abs() <= 1.0e-9,
                     "{at}: {geom:?}"
                 );
-                assert!(
-                    (geom.lambda_ipp_deg - lon_deg).abs() <= 1.0e-9,
-                    "{at}: {geom:?}"
-                );
+                assert!(geom.lambda_ipp_deg.is_finite(), "{at}: {geom:?}");
             }
         }
     }

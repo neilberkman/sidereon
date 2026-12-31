@@ -4,8 +4,7 @@ use crate::araim::{AraimError, AraimRow, ProtectionModel};
 use crate::constants::F_L1_HZ;
 use crate::dop::ecef_to_enu_rotation;
 use crate::id::{GnssSatelliteId, GnssSystem};
-use crate::ionex::pierce_point;
-use crate::sbas::store::{without_whole_turns, SBAS_EARTH_RADIUS_KM, SBAS_SHELL_HEIGHT_KM};
+use crate::sbas::store::{SBAS_EARTH_RADIUS_KM, SBAS_SHELL_HEIGHT_KM};
 use crate::sbas::SbasCorrectionStore;
 pub use crate::sbas::{give_variance_m2_for_givei, udre_variance_m2_for_udrei};
 
@@ -86,25 +85,11 @@ impl SbasErrorModel {
     /// The ionospheric sigma is that of
     /// [`SbasIonoGrid::variance_at_ipp`](crate::sbas::SbasIonoGrid::variance_at_ipp) with
     /// `eps_iono_m` added to the GIVE sigma of each selected grid point, times the
-    /// obliquity factor. Its grid points are selected from the IGP mask, so a satellite is
-    /// refused where one of them is "do not use" or has no delay so far. They can differ
-    /// from the points of
-    /// [`SbasIonoGrid::slant_delay_m`](crate::sbas::SbasIonoGrid::slant_delay_m), which
-    /// follow RTKLIB `searchigp`:
-    ///
-    /// - Between 55 and 75 degrees of latitude RTKLIB takes cells of 10 by 10 degrees, from
-    ///   55 to 65 and 65 to 75 degrees. Here a cell of 5 by 5 degrees (up to 60 degrees) or
-    ///   5 by 10 comes first where the mask has one.
-    /// - Up to 55 degrees RTKLIB takes cells of 5 by 5 degrees only. Here a cell of 10 by 10
-    ///   follows where the mask has no smaller one.
-    /// - Between 75 and 85 degrees RTKLIB takes points at 85 degrees that are 90 degrees
-    ///   apart, here 30 where band 9 or 10 is used. Beyond 85 degrees it gives no delay.
-    /// - RTKLIB skips an unusable point whatever the reason and interpolates over the other
-    ///   three. Here that is so only for one that is not monitored, up to 75 degrees.
-    ///
-    /// The sigma belongs to a delay formed from the points selected here. Where they differ
-    /// from those of `slant_delay_m`, a protection level from this model does not cover a
-    /// solution corrected with `slant_delay_m`, as single-point positioning corrects it.
+    /// obliquity factor. Pierce point, obliquity factor, grid points and weights are those
+    /// of [`SbasIonoGrid::slant_delay_m`](crate::sbas::SbasIonoGrid::slant_delay_m) for the
+    /// receiver of the geometry, its height included, so the sigma belongs to the delay
+    /// that single-point positioning applies. A satellite without such a delay is refused,
+    /// for example where a selected grid point is "do not use".
     ///
     /// The ionospheric sigma of a GLONASS satellite is multiplied by the square of
     /// the ratio of its L1 carrier to that of GPS. The store does not hold the
@@ -131,12 +116,16 @@ impl SbasErrorModel {
                 .ok_or(SbasPlError::InvalidErrorModel)?;
             let sigma_flt_m = sigma_flt_m_for_udrei(fast.udrei, degradation)
                 .ok_or(SbasPlError::InvalidErrorModel)?;
-            let (ipp_lat_deg, ipp_lon_deg, mapping) =
-                pierce_point_for_row(geometry, row).ok_or(SbasPlError::InvalidErrorModel)?;
-            let uive_variance_m2 = iono_grid
-                .degraded_variance_at_ipp(ipp_lat_deg, ipp_lon_deg, degradation.eps_iono_m)
+            let azimuth_rad =
+                azimuth_for_row(geometry, row).ok_or(SbasPlError::InvalidErrorModel)?;
+            let mut sigma_uire_m = iono_grid
+                .degraded_slant_sigma_m(
+                    geometry.receiver,
+                    row.elevation_rad,
+                    azimuth_rad,
+                    degradation.eps_iono_m,
+                )
                 .ok_or(SbasPlError::InvalidErrorModel)?;
-            let mut sigma_uire_m = mapping * uive_variance_m2.sqrt();
             if row.id.system == GnssSystem::Glonass {
                 let ratio = GLONASS_HIGHEST_L1_HZ / F_L1_HZ;
                 sigma_uire_m *= ratio * ratio;
@@ -382,24 +371,6 @@ pub fn sigma_air_multipath_m(elevation_rad: f64) -> Option<f64> {
     sigma_m.is_finite().then_some(sigma_m)
 }
 
-fn pierce_point_for_row(geometry: &ProtectionGeometry, row: &AraimRow) -> Option<(f64, f64, f64)> {
-    let azimuth_rad = azimuth_for_row(geometry, row)?;
-    let ipp = pierce_point(
-        geometry.receiver.lat_rad,
-        geometry.receiver.lon_rad,
-        azimuth_rad,
-        row.elevation_rad,
-        SBAS_EARTH_RADIUS_KM,
-        SBAS_SHELL_HEIGHT_KM,
-    );
-    let mapping = sbas_obliquity_factor(row.elevation_rad)?;
-    Some((
-        ipp.phi_ipp_deg,
-        normalize_lon_deg(ipp.lambda_ipp_deg),
-        mapping,
-    ))
-}
-
 fn azimuth_for_row(geometry: &ProtectionGeometry, row: &AraimRow) -> Option<f64> {
     let los = row.line_of_sight;
     if !los.e_x.is_finite() || !los.e_y.is_finite() || !los.e_z.is_finite() {
@@ -427,23 +398,13 @@ fn valid_positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
-fn normalize_lon_deg(lon_deg: f64) -> f64 {
-    let mut lon_deg = without_whole_turns(lon_deg);
-    while lon_deg < -180.0 {
-        lon_deg += 360.0;
-    }
-    while lon_deg > 180.0 {
-        lon_deg -= 360.0;
-    }
-    lon_deg
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::dop::LineOfSight;
     use crate::frame::Wgs84Geodetic;
+    use crate::sbas::store::sbas_pierce_point_deg;
 
     /// The corrections and the error model take one shell: for a receiver of height zero
     /// both give the same factor, 1.45203 at 0.7 rad.
@@ -460,27 +421,6 @@ mod tests {
         }
         let factor = sbas_obliquity_factor(0.7).expect("factor");
         assert!((factor - 1.452_029_703_493_964).abs() < 1.0e-14);
-    }
-
-    #[test]
-    fn longitude_reduction_keeps_the_bits_of_single_turns() {
-        for index in -200_000..=200_000 {
-            let lon_deg = f64::from(index) * 11.25;
-            for lon_deg in [lon_deg.next_down(), lon_deg, lon_deg.next_up()] {
-                let mut single = lon_deg;
-                while single < -180.0 {
-                    single += 360.0;
-                }
-                while single > 180.0 {
-                    single -= 360.0;
-                }
-                assert_eq!(
-                    normalize_lon_deg(lon_deg).to_bits(),
-                    single.to_bits(),
-                    "{lon_deg:e}"
-                );
-            }
-        }
     }
 
     /// The remainders on division by 360 of the longitudes in degrees are 24, 176
@@ -502,9 +442,8 @@ mod tests {
                 clock_systems: vec![GnssSystem::Gps],
                 ut1_degraded: None,
             };
-            pierce_point_for_row(&geometry, &row)
-                .expect("pierce point")
-                .1
+            let azimuth_rad = azimuth_for_row(&geometry, &row).expect("azimuth");
+            sbas_pierce_point_deg(receiver, azimuth_rad, row.elevation_rad).map(|ipp| ipp.1)
         };
         for (lon_rad, expected) in [
             (1.0e155, 24.0),
@@ -512,14 +451,14 @@ mod tests {
             (25_000.0, 314.487_827_058_183_03 - 360.0),
         ] {
             assert!(
-                (longitude(lon_rad) - expected).abs() < 1.0e-9,
+                (longitude(lon_rad).expect("pierce point") - expected).abs() < 1.0e-9,
                 "{lon_rad:e}"
             );
             assert!(
-                (longitude(-lon_rad) + expected).abs() < 1.0e-9,
+                (longitude(-lon_rad).expect("pierce point") + expected).abs() < 1.0e-9,
                 "-{lon_rad:e}"
             );
         }
-        assert!(longitude(1.0e307).is_nan());
+        assert_eq!(longitude(1.0e307), None);
     }
 }
