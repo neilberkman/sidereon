@@ -711,6 +711,9 @@ impl StationDisplacement {
 /// The solid Earth tide rotates the Sun and Moon into ITRF with UT1, so it
 /// refuses an epoch outside the UT1 table; see
 /// [`station_displacement_ecef_m_with_validity`].
+///
+/// A sum of the components beyond the binary64 range is a
+/// [`TideError::InvalidInput`].
 pub fn station_displacement_ecef_m(
     position: StationDisplacementPosition,
     epoch: StationDisplacementEpoch,
@@ -783,6 +786,9 @@ pub fn station_displacement_ecef_m_with_validity(
         displacement.ocean_loading_ecef_m = Some(ocean);
     }
 
+    // Finite components near the end of the binary64 range can have a sum
+    // beyond it.
+    validate::finite_vec3(displacement.ecef_m, "displacement").map_err(invalid_tide_input)?;
     Ok(gate.finish(displacement)?)
 }
 
