@@ -385,11 +385,14 @@ impl Ecom1Coefficients {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EcomGeometry {
     /// The DYB axes built in Orekit's `ECOM2` order (`e_D`, `e_Y`, `e_B`).
+    /// They have Orekit's bits also where the square of `Sun - satellite` or of
+    /// `e_D x position`, in metres, is subnormal: an axis can be off from unit
+    /// length there.
     pub dyb: DybAxes,
-    /// `du = u - u_s`, rad, in `(-pi, pi]` (Arnold et al. 2015, Sect. 4.2,
+    /// `du = u - u_s`, rad, in `[-pi, pi]` (Arnold et al. 2015, Sect. 4.2,
     /// eq. 5); `None` when `r x v = 0` or the Sun lies along the orbit normal.
     pub delta_u_rad: Option<f64>,
-    /// Satellite argument of latitude `u`, rad, in `(-pi, pi]` (ECOM1);
+    /// Satellite argument of latitude `u`, rad, in `[-pi, pi]` (ECOM1);
     /// `None` when `r x v = 0` or the orbit lies in the frame's equatorial
     /// plane.
     pub argument_of_latitude_rad: Option<f64>,
