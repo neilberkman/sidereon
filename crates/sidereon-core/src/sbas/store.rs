@@ -190,16 +190,15 @@ pub enum SbasIonoVarianceModel {
 /// the returned slice preserves the grid's update order. A point that two bands
 /// carry (the 65 and 75 degree rows and four of the 85 degree points of each
 /// hemisphere, in bands 0 to 8 and again in band 9 or 10) is listed once, with
-/// its latest entry from either band. [`SbasIonoGrid::slant_delay_m`] keeps each
-/// band's entry, as RTKLIB `sbsupdatecorr` keeps one table per band.
+/// its latest entry from either band, and that entry is the one interpolation takes.
+/// Each band's entry is kept, as RTKLIB `sbsupdatecorr` keeps one table per band.
 ///
 /// A band takes the delay messages that carry the IODI of its latest mask, as
 /// RTKLIB `decode_sbstype26` takes them, so bands can hold entries of different
 /// IODIs. Each band keeps its entries by their index among the masked points, as
 /// RTKLIB keeps its table, each with the point the band's mask placed at that
 /// index when the entry's delay message arrived. An entry is read while the
-/// band's latest mask places that same point at its index, as RTKLIB
-/// `decode_sbstype18` and `searchigp` read it. A mask that places another point
+/// band's latest mask places that same point at its index. A mask that places another point
 /// at the index, or has fewer points than the index, sets the entry aside, and a
 /// later mask that places its point at its index again brings it back, until a
 /// delay message for that index replaces it. RTKLIB reads an entry whose index a
@@ -212,8 +211,7 @@ pub struct SbasIonoGrid {
     igps: Vec<SbasIgp>,
     unavailable: Vec<SbasUnavailableIgp>,
     /// Each band's latest entry at each index among its masked points, ordered
-    /// by band and then by index, the order in which RTKLIB `searchigp` scans
-    /// its band tables. Empty for a grid built by [`SbasIonoGrid::new`].
+    /// by band and then by index. Empty for a grid built by [`SbasIonoGrid::new`].
     band_entries: Vec<SbasBandIgp>,
     /// The points of each band's latest mask, sorted. Empty for a grid built by
     /// [`SbasIonoGrid::new`], whose listed points are its mask.
@@ -289,10 +287,10 @@ pub struct SbasUnavailableIgp {
 
 impl SbasIonoGrid {
     /// Construct an ionospheric grid from IGP records and the IODI value,
-    /// with no unavailable points. For [`Self::variance_at_ipp`] the records are the
+    /// with no unavailable points. For the interpolation the records are the
     /// points of the IGP mask. A grid made from the [`Self::igps`] of another one does not
     /// know that grid's points that are not monitored or "do not use", so it can give a
-    /// variance where the other gives none.
+    /// delay and a variance where the other gives none.
     pub fn new(igps: Vec<SbasIgp>, iodi: u8) -> Self {
         Self {
             igps,
@@ -328,60 +326,43 @@ impl SbasIonoGrid {
 
     /// Grid points whose latest delay entry makes them unusable, in update
     /// order. Interpolation never uses that entry; a later usable entry for the
-    /// same point moves it back to [`SbasIonoGrid::igps`]. Where another band also
-    /// carries the point, [`SbasIonoGrid::slant_delay_m`] can still use that
-    /// band's latest usable entry, as RTKLIB `searchigp` does.
+    /// same point, from any band that carries it, moves it back to
+    /// [`SbasIonoGrid::igps`].
     pub fn unavailable_igps(&self) -> &[SbasUnavailableIgp] {
         &self.unavailable
     }
 
     /// The slant ionospheric delay (m) at a receiver look direction, scaled to
-    /// `frequency_hz`, as RTKLIB `sbsioncorr` forms it on L1 and `rescode` carries
-    /// it to the carrier by `(f_L1 / f)²`.
+    /// `frequency_hz` by `(f_L1 / f)²`: the vertical delays of the grid points that
+    /// [`Self::variance_at_ipp`] selects for the pierce point, times their weights and the
+    /// obliquity factor. The variances of this grid and the error model of the SBAS
+    /// protection levels take the same points and weights.
     ///
-    /// The pierce point is RTKLIB `ionppp` on a 350 km shell over a sphere of
-    /// radius 6378.1363 km, raised by the receiver height. The covering points are
-    /// the ones RTKLIB `searchigp` takes: the 5-degree cell between 55 S and 55 N,
-    /// the 10-degree cell beyond, the 90-degree spacing of the 85-degree rows above
-    /// 75 degrees, and no correction above 85 degrees. Four points are weighted
-    /// bilinearly; three are weighted as `sbsioncorr` weights them and give no
-    /// delay when the pierce point lies outside their triangle. The delay is the
-    /// weighted sum of the vertical delays times the obliquity factor.
+    /// The pierce point is that of RTKLIB `ionppp` on a 350 km shell over a sphere of
+    /// radius 6378.1363 km, raised by the receiver height. Where rounding carries the sine
+    /// of its latitude, or of its longitude offset, past 1 in magnitude, RTKLIB takes a NaN
+    /// arcsine; here it is held at 1, an offset of exactly 90 degrees, within the square
+    /// root of twice the rounding of the exact offset.
     ///
-    /// On a grid built by ingestion the corners are found as `searchigp` finds
-    /// them: each band's usable entries that its latest mask places at their own
-    /// points are scanned, bands in increasing order and each band in mask order,
-    /// each entry taking the corner whose coordinates it has, until all four
-    /// corners are taken. A point that two bands carry is so read from the lower
-    /// band's entry when that band holds all four corners, even where the higher
-    /// band's entry is newer, and from the higher band's entry when the lower band
-    /// leaves a corner empty. A grid built by [`Self::new`] is scanned in the
-    /// order of [`Self::igps`].
-    ///
-    /// Four inputs depart from RTKLIB. Where a band's latest mask places another
-    /// point at an entry's index, RTKLIB reads the entry at that point, with the
-    /// delay, GIVE and epoch sent for the point the entry was written for; here
-    /// the entry is not read until a mask places its own point at its index
-    /// again, as [`SbasIonoGrid`] states. RTKLIB looks up a
-    /// longitude no grid point has for a pierce point west of 180 W, which is
-    /// read here at its longitude plus 360 degrees, and for a cell corner the
-    /// 85 S row places outside [-180, 180), which is read here at its longitude
-    /// wrapped into that interval. An entry whose delay is "do not use" (511) is skipped, as RTKLIB
-    /// skips one whose GIVEI is 15; RTKLIB `decode_sbstype26` reads it as a usable
-    /// 0 m delay. Where rounding carries the sine of the pierce point's latitude,
-    /// or of its longitude offset, past 1 in magnitude, RTKLIB `ionppp` takes a
-    /// NaN arcsine; here it is held at 1, an offset of exactly 90 degrees, within
-    /// the square root of twice the rounding of the exact offset.
+    /// The grid points are those of ICAO Annex 10 and DO-229 and not always those of RTKLIB
+    /// `sbsioncorr`, which takes cells of 10 by 10 degrees from 55 degrees of latitude on,
+    /// interpolates over three points whatever makes the fourth one unusable, does not
+    /// interpolate the points at 85 degrees to the longitudes of those at 75, and gives no
+    /// delay beyond 85 degrees. It reads a point that two bands have from the lower band,
+    /// where this grid takes the latest entry. Where both take the same points with the same
+    /// entries up to 75 degrees, the delay is that of `sbsioncorr`.
     ///
     /// RTKLIB `sbsioncorr` returns zero for a receiver more than 100 m below the
     /// ellipsoid or a satellite at or below its horizon; the SPP model applies
     /// that gate itself. For a receiver at or above the 350 km shell, where the
     /// line of sight does not cross the shell ahead of the receiver, RTKLIB
     /// `ionppp` places the pierce point behind the receiver and `sbsioncorr` gives
-    /// a delay; here there is none. `None` without covering points, for a
-    /// receiver at or above the shell, for a frequency that is not positive and
-    /// finite, or where the delay is beyond the range of binary64. A delay within
-    /// it is given also where `(f_L1 / f)²` is beyond it.
+    /// a delay; here there is none.
+    ///
+    /// `None` where [`Self::variance_at_ipp`] selects no points or refuses one that is
+    /// not usable, for a receiver at or above the shell, for a frequency that is not
+    /// positive and finite, or where the delay is beyond the range of binary64. A delay
+    /// within it is given also where `(f_L1 / f)²` is beyond it.
     pub fn slant_delay_m(
         &self,
         receiver: Wgs84Geodetic,
@@ -392,7 +373,7 @@ impl SbasIonoGrid {
         if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
             return None;
         }
-        let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
+        let stencil = self.stencil(receiver, elevation_rad, azimuth_rad)?;
         finite_result(
             || slant_delay::<f64>(&stencil, frequency_hz),
             || slant_delay::<Wide>(&stencil, frequency_hz),
@@ -406,7 +387,7 @@ impl SbasIonoGrid {
     /// [`Self::slant_variance_do229_m2`], which does not depend on the epoch.
     ///
     /// With [`SbasIonoVarianceModel::RtklibAgeScaled`] ([`Self::with_variance_model`])
-    /// it is that of RTKLIB `sbsioncorr`: the sum, over the covering points, of each
+    /// it is formed as RTKLIB `sbsioncorr` does: the sum, over the covering points, of each
     /// point's weight times its GIVE variance times `9e-8 |t - t0|`, its age from
     /// [`SbasIgp::t0_j2000_s`] in seconds, times the square of the obliquity
     /// factor, and scaled to `frequency_hz` by the square of the delay's
@@ -460,7 +441,7 @@ impl SbasIonoGrid {
                 if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
                     return None;
                 }
-                let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
+                let stencil = self.stencil(receiver, elevation_rad, azimuth_rad)?;
                 finite_result(
                     || rtklib_slant_variance::<f64>(&stencil, frequency_hz, t_j2000_s),
                     || rtklib_slant_variance::<Wide>(&stencil, frequency_hz, t_j2000_s),
@@ -489,7 +470,7 @@ impl SbasIonoGrid {
         if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
             return None;
         }
-        let stencil = self.rtklib_stencil(receiver, elevation_rad, azimuth_rad)?;
+        let stencil = self.stencil(receiver, elevation_rad, azimuth_rad)?;
         for point in stencil.points.iter().flatten() {
             let give_variance_m2 = point.give_variance_m2?;
             if !give_variance_m2.is_finite() || give_variance_m2 < 0.0 {
@@ -503,132 +484,25 @@ impl SbasIonoGrid {
         .filter(|&variance_m2| variance_m2 >= 0.0)
     }
 
-    /// The covering points, their weights and the obliquity factor of RTKLIB
-    /// `sbsioncorr` for a receiver look direction.
-    fn rtklib_stencil(
+    /// The grid points, their weights and the obliquity factor for a receiver look
+    /// direction.
+    fn stencil(
         &self,
         receiver: Wgs84Geodetic,
         elevation_rad: f64,
         azimuth_rad: f64,
     ) -> Option<SbasIonoStencil<'_>> {
-        let (ipp_lat_rad, ipp_lon_rad, obliquity) =
-            rtklib_sbas_pierce_point(receiver, azimuth_rad, elevation_rad)?;
-        let (points, x, y) = self.rtklib_covering_points(ipp_lat_rad, ipp_lon_rad)?;
-        let weights = rtklib_iono_weights(&points, x, y)?;
+        let (lat_deg, lon_deg, obliquity) =
+            sbas_pierce_point_deg(receiver, azimuth_rad, elevation_rad)?;
+        let CoveringPoints { points, weights } = self.covering_points(lat_deg, lon_deg)?;
+        // The order in which RTKLIB `sbsioncorr` sums: south-west, north-west,
+        // south-east, north-east.
+        let order = [0, 2, 1, 3];
         Some(SbasIonoStencil {
-            points,
-            weights,
+            points: order.map(|corner| points[corner]),
+            weights: order.map(|corner| weights[corner]),
             obliquity,
         })
-    }
-
-    /// RTKLIB `searchigp`: the cell corners around a pierce point, in the order
-    /// south-west, north-west, south-east, north-east, and the pierce point's
-    /// fractional position `x` (east) and `y` (north) in the cell.
-    ///
-    /// The points of [`Self::scan_points`] are scanned in order and each fills
-    /// the first corner whose coordinates it has, replacing an earlier point
-    /// there, as `searchigp` scans its bands; the scan stops once all four
-    /// corners are filled.
-    #[allow(clippy::type_complexity)]
-    fn rtklib_covering_points(
-        &self,
-        ipp_lat_rad: f64,
-        ipp_lon_rad: f64,
-    ) -> Option<([Option<&SbasIgp>; 4], f64, f64)> {
-        let lat = ipp_lat_rad * RTKLIB_R2D;
-        let mut lon = ipp_lon_rad * RTKLIB_R2D;
-        if !lat.is_finite() || !lon.is_finite() {
-            return None;
-        }
-        lon = without_whole_turns(lon);
-        while lon >= 180.0 {
-            lon -= 360.0;
-        }
-        // RTKLIB leaves a pierce point west of 180 W there, where no grid point
-        // lies; the shift is exact.
-        while lon < -180.0 {
-            lon += 360.0;
-        }
-        let floor_to = |value: f64, step: f64| (libm::floor(value / step) as i32) * step as i32;
-        let (latp, mut lonp, x, y);
-        if (-55.0..55.0).contains(&lat) {
-            let lat0 = floor_to(lat, 5.0);
-            let lon0 = floor_to(lon, 5.0);
-            latp = [lat0, lat0 + 5];
-            lonp = [lon0, lon0, lon0 + 5, lon0 + 5];
-            x = (lon - f64::from(lon0)) / 5.0;
-            y = (lat - f64::from(lat0)) / 5.0;
-        } else {
-            let lat0 = (libm::floor((lat - 5.0) / 10.0) as i32) * 10 + 5;
-            let lon0 = floor_to(lon, 10.0);
-            latp = [lat0, lat0 + 10];
-            lonp = [lon0, lon0, lon0 + 10, lon0 + 10];
-            x = (lon - f64::from(lon0)) / 10.0;
-            y = (lat - f64::from(lat0)) / 10.0;
-            let south_polar = (libm::floor((lon - 50.0) / 90.0) as i32) * 90 + 40;
-            if (75.0..85.0).contains(&lat) {
-                lonp[1] = floor_to(lon, 90.0);
-                lonp[3] = lonp[1] + 90;
-            } else if (-85.0..-75.0).contains(&lat) {
-                lonp[0] = south_polar;
-                lonp[2] = south_polar + 90;
-            } else if lat >= 85.0 {
-                lonp = [floor_to(lon, 90.0); 4];
-            } else if lat < -85.0 {
-                lonp = [south_polar; 4];
-            }
-        }
-        // RTKLIB maps only 180 to -180; the 85 S row can also place a corner at
-        // -230 or 220, where no grid point lies.
-        for corner in &mut lonp {
-            while *corner >= 180 {
-                *corner -= 360;
-            }
-            while *corner < -180 {
-                *corner += 360;
-            }
-        }
-        let at = |point: &SbasIgp, lat_deg: i32, lon_deg: i32| {
-            (point.lat_deg - f64::from(lat_deg)).abs() < SBAS_IGP_COORD_EPS_DEG
-                && (grid_lon(point.lon_deg) - f64::from(lon_deg)).abs() < SBAS_IGP_COORD_EPS_DEG
-        };
-        let mut corners: [Option<&SbasIgp>; 4] = [None; 4];
-        for point in self.scan_points() {
-            if at(point, latp[0], lonp[0]) {
-                corners[0] = Some(point);
-            } else if at(point, latp[1], lonp[1]) {
-                corners[1] = Some(point);
-            } else if at(point, latp[0], lonp[2]) {
-                corners[2] = Some(point);
-            } else if at(point, latp[1], lonp[3]) {
-                corners[3] = Some(point);
-            }
-            if corners.iter().all(Option::is_some) {
-                break;
-            }
-        }
-        Some((corners, x, y))
-    }
-
-    /// The points RTKLIB `searchigp` scans, in its order: each band's usable
-    /// entries that its latest mask places at their own points, by band and then
-    /// index, for a grid built by ingestion, and [`Self::igps`] in storage order
-    /// for one built by [`Self::new`], which has no band entries.
-    fn scan_points(&self) -> impl Iterator<Item = &SbasIgp> + '_ {
-        let built = if self.band_entries.is_empty() {
-            self.igps.len()
-        } else {
-            0
-        };
-        self.band_entries
-            .iter()
-            .filter(|entry| entry.read)
-            .filter_map(|entry| match &entry.entry {
-                SbasBandEntry::Usable(point) => Some(point),
-                SbasBandEntry::Unavailable(_) => None,
-            })
-            .chain(self.igps.iter().take(built))
     }
 
     /// Store `band`'s entry at `index` among its masked points, written for the
@@ -765,10 +639,7 @@ impl SbasIonoGrid {
     /// three cannot be used, or where a point that is used has no finite, non-negative GIVE
     /// variance.
     ///
-    /// These are not always the points of [`Self::slant_delay_m`], which takes the cell of
-    /// RTKLIB `searchigp` from the usable points. The variance belongs to a delay formed
-    /// from the points selected here: where the two differ, a protection level from it does
-    /// not cover a solution corrected with `slant_delay_m`.
+    /// [`Self::slant_delay_m`] takes the same points and weights.
     ///
     /// One departure from ICAO Annex 10, 3.5.8.1.2.3, which allows a delay and GIVEI only
     /// while their IODI is that of the band's mask: under a new mask they stay in use for
@@ -786,6 +657,42 @@ impl SbasIonoGrid {
         lon_deg: f64,
         eps_iono_m: f64,
     ) -> Option<f64> {
+        let covering = self.covering_points(lat_deg, lon_deg)?;
+        let mut variance_m2 = 0.0;
+        for (point, weight) in covering.points.iter().zip(covering.weights) {
+            let Some(point) = point else { continue };
+            let give_variance_m2 = point
+                .give_variance_m2
+                .filter(|value| value.is_finite() && *value >= 0.0)?;
+            variance_m2 += weight
+                * if eps_iono_m == 0.0 {
+                    give_variance_m2
+                } else {
+                    let sigma_m = give_variance_m2.sqrt() + eps_iono_m;
+                    sigma_m * sigma_m
+                };
+        }
+        variance_m2.is_finite().then_some(variance_m2)
+    }
+
+    /// The obliquity factor times the root of [`Self::degraded_variance_at_ipp`] at the
+    /// pierce point of [`Self::slant_delay_m`].
+    pub(crate) fn degraded_slant_sigma_m(
+        &self,
+        receiver: Wgs84Geodetic,
+        elevation_rad: f64,
+        azimuth_rad: f64,
+        eps_iono_m: f64,
+    ) -> Option<f64> {
+        let (lat_deg, lon_deg, obliquity) =
+            sbas_pierce_point_deg(receiver, azimuth_rad, elevation_rad)?;
+        let variance_m2 = self.degraded_variance_at_ipp(lat_deg, lon_deg, eps_iono_m)?;
+        Some(obliquity * variance_m2.sqrt())
+    }
+
+    /// The grid points that the IGP mask selects for a pierce point, with their weights.
+    /// `None` without a selection, or where a selected point leaves no correction.
+    fn covering_points(&self, lat_deg: f64, lon_deg: f64) -> Option<CoveringPoints<'_>> {
         if !(-90.0..=90.0).contains(&lat_deg) || !lon_deg.is_finite() {
             return None;
         }
@@ -795,42 +702,30 @@ impl SbasIonoGrid {
             |point| self.masks_point(point),
             self.uses_polar_band(lat_deg < 0.0),
         )?;
-        let mut variances_m2 = [0.0; 4];
-        for (corner, variance_m2) in variances_m2.iter_mut().enumerate() {
+        let mut points = [None; 4];
+        for (corner, entry) in points.iter_mut().enumerate() {
             let Some(point) = selected.points[corner] else {
                 continue;
             };
-            if let Some(entry) = self
+            *entry = self
                 .igps
                 .iter()
-                .find(|p| is_at(p.lat_deg, p.lon_deg, point))
-            {
-                let give_variance_m2 = entry
-                    .give_variance_m2
-                    .filter(|value| value.is_finite() && *value >= 0.0)?;
-                *variance_m2 = if eps_iono_m == 0.0 {
-                    give_variance_m2
-                } else {
-                    let sigma_m = give_variance_m2.sqrt() + eps_iono_m;
-                    sigma_m * sigma_m
-                };
-            } else {
-                let entry = self
+                .find(|p| is_at(p.lat_deg, p.lon_deg, point));
+            if entry.is_none() {
+                let unavailable = self
                     .unavailable
                     .iter()
                     .find(|p| is_at(p.lat_deg, p.lon_deg, point))?;
-                if entry.reason != SbasIgpUnavailableReason::NotMonitored {
+                if unavailable.reason != SbasIgpUnavailableReason::NotMonitored {
                     return None;
                 }
                 selected = selected.without(corner)?;
             }
         }
-        let variance_m2 = selected
-            .weights
-            .iter()
-            .zip(variances_m2)
-            .fold(0.0, |sum, (weight, variance_m2)| sum + weight * variance_m2);
-        variance_m2.is_finite().then_some(variance_m2)
+        Some(CoveringPoints {
+            points,
+            weights: selected.weights,
+        })
     }
 
     /// Whether the latest mask of a band holds `point`.
@@ -1786,8 +1681,8 @@ fn ingest_iono(partition: &mut GeoPartition, delays: &SbasIonoDelays, epoch_j200
         };
         let band_entry = match reason {
             // An earlier delay for this point no longer holds. For GIVEI 15
-            // RTKLIB `decode_sbstype26` agrees, setting the GIVE to 0, which
-            // `searchigp` skips.
+            // RTKLIB `decode_sbstype26` agrees, setting the GIVE to 0, which marks
+            // the point as not monitored.
             Some(reason) => SbasBandEntry::Unavailable(SbasUnavailableIgp {
                 lat_deg,
                 lon_deg,
@@ -2598,10 +2493,16 @@ fn f64_total_cmp(a: &f64, b: &f64) -> std::cmp::Ordering {
     a.total_cmp(b)
 }
 
-/// The covering points of a pierce point, their weights and the obliquity
-/// factor, as RTKLIB `sbsioncorr` forms them.
+/// The grid points of a pierce point in the order of
+/// [`grid_points::SelectedPoints`], with their weights.
+struct CoveringPoints<'a> {
+    points: [Option<&'a SbasIgp>; 4],
+    weights: [f64; 4],
+}
+
+/// The grid points of a pierce point, their weights and the obliquity factor.
 struct SbasIonoStencil<'a> {
-    /// South-west, north-west, south-east and north-east corners.
+    /// For a cell the south-west, north-west, south-east and north-east corners.
     points: [Option<&'a SbasIgp>; 4],
     /// The weight of each corner; a missing corner's weight is unused.
     weights: [f64; 4],
@@ -2725,6 +2626,22 @@ pub(crate) fn rtklib_sbas_pierce_point(
     Some((ipp_lat, ipp_lon, 1.0 / libm::sqrt(1.0 - rp * rp)))
 }
 
+/// [`rtklib_sbas_pierce_point`] with latitude and longitude in degrees, the longitude in
+/// [-180, 180). The corrections and the error model of the protection levels take their
+/// grid points here. `None` also for a longitude beyond the range of binary64 in degrees.
+pub(crate) fn sbas_pierce_point_deg(
+    receiver: Wgs84Geodetic,
+    azimuth_rad: f64,
+    elevation_rad: f64,
+) -> Option<(f64, f64, f64)> {
+    let (lat_rad, lon_rad, obliquity) =
+        rtklib_sbas_pierce_point(receiver, azimuth_rad, elevation_rad)?;
+    let lon_deg = grid_lon(lon_rad * RTKLIB_R2D);
+    lon_deg
+        .is_finite()
+        .then_some((lat_rad * RTKLIB_R2D, lon_deg, obliquity))
+}
+
 /// `value` held inside [-1, 1] by two comparisons, so a value already inside
 /// is returned unchanged.
 #[allow(clippy::manual_clamp)]
@@ -2736,42 +2653,6 @@ fn unit_interval(value: f64) -> f64 {
     } else {
         value
     }
-}
-
-/// RTKLIB `sbsioncorr`'s weights of the corners `searchigp` found: bilinear
-/// over four, and for three the weights of the plane through them, refused
-/// (`None`) when the weight it forms last is negative, the pierce point lying
-/// outside their triangle. `None` for fewer than three.
-fn rtklib_iono_weights(points: &[Option<&SbasIgp>; 4], x: f64, y: f64) -> Option<[f64; 4]> {
-    let [ws, wn, es, en] = points.map(|point| point.is_some());
-    let mut w = [0.0; 4];
-    if ws && wn && es && en {
-        return Some([(1.0 - x) * (1.0 - y), (1.0 - x) * y, x * (1.0 - y), x * y]);
-    }
-    let last = if ws && wn && es {
-        w[1] = y;
-        w[2] = x;
-        w[0] = 1.0 - w[1] - w[2];
-        w[0]
-    } else if ws && es && en {
-        w[0] = 1.0 - x;
-        w[3] = y;
-        w[2] = 1.0 - w[0] - w[3];
-        w[2]
-    } else if ws && wn && en {
-        w[0] = 1.0 - y;
-        w[3] = x;
-        w[1] = 1.0 - w[0] - w[3];
-        w[1]
-    } else if wn && es && en {
-        w[1] = 1.0 - x;
-        w[2] = 1.0 - y;
-        w[3] = 1.0 - w[1] - w[2];
-        w[3]
-    } else {
-        return None;
-    };
-    (last >= 0.0).then_some(w)
 }
 
 /// A longitude of many turns reduced to less than one. The remainder is exact, as
@@ -3665,7 +3546,8 @@ mod tests {
     /// exactly π/2 on either branch. With the computed sine within `d` of the
     /// exact one, which is at most 1, the exact offset lies within
     /// `π/2 - asin(1 - d) = sqrt(2d) (1 + O(d))` of π/2, 2.1e-8 rad for `d` of
-    /// one unit in the last place. The bits below are this library's result.
+    /// one unit in the last place. The bits of the pierce point below are this
+    /// library's result.
     #[test]
     fn pierce_longitude_is_held_where_rounding_carries_its_sine_past_one() {
         use core::f64::consts::{FRAC_PI_2, PI};
@@ -3711,8 +3593,13 @@ mod tests {
         let variance = grid
             .slant_variance_m2(receiver, elevation, azimuth, F_L1_HZ, 100.0)
             .expect("variance");
-        assert_eq!(delay.to_bits(), 0x4027_c04e_dbb7_3321);
-        assert_eq!(variance.to_bits(), 0x3f05_d015_4e6e_d5a3);
+        // The pierce point is at 7 W: 2.3 m on the row at 75 N, and 5 + 2 * 83 / 90 m on
+        // the one at 85 N. All GIVE variances are 0.5 m^2.
+        let north = (ipp_lat.to_degrees() - 75.0) / 10.0;
+        let vertical = 2.3 * (1.0 - north) + (5.0 + 166.0 / 90.0) * north;
+        assert!((delay / (obliquity * vertical) - 1.0).abs() < 1.0e-14);
+        let expected = obliquity * obliquity * 0.5 * 9.0e-8 * 100.0;
+        assert!((variance / expected - 1.0).abs() < 1.0e-14);
     }
 
     #[test]
@@ -3821,36 +3708,6 @@ mod tests {
             .slant_delay_m(receiver, core::f64::consts::FRAC_PI_2, 0.0, F_L1_HZ)
             .unwrap();
         assert!((delay - 2.5).abs() < 1e-12, "{delay}");
-        assert_eq!(
-            rtklib_iono_weights(&[Some(&grid.igps[0]); 4], 0.5, 0.5),
-            Some([0.25; 4])
-        );
-    }
-
-    /// RTKLIB `sbsioncorr` weights three corners as the plane through them and
-    /// refuses a pierce point outside their triangle, where the weight it forms
-    /// last is negative.
-    #[test]
-    fn three_corner_weights_refuse_points_outside_the_triangle() {
-        let point = SbasIgp {
-            lat_deg: 0.0,
-            lon_deg: 0.0,
-            vertical_delay_m: 1.0,
-            give_variance_m2: None,
-            t0_j2000_s: 0.0,
-        };
-        let p = Some(&point);
-        assert_eq!(
-            rtklib_iono_weights(&[p, p, p, None], 0.25, 0.5),
-            Some([0.25, 0.5, 0.25, 0.0])
-        );
-        assert_eq!(rtklib_iono_weights(&[p, p, p, None], 0.75, 0.5), None);
-        assert_eq!(
-            rtklib_iono_weights(&[None, p, p, p], 0.75, 0.5),
-            Some([0.0, 0.25, 0.5, 0.25])
-        );
-        assert_eq!(rtklib_iono_weights(&[None, p, p, p], 0.25, 0.5), None);
-        assert_eq!(rtklib_iono_weights(&[p, None, p, None], 0.5, 0.5), None);
     }
 
     /// RTKLIB `sbsioncorr`: each covering point's GIVE variance times `9e-8 |t - t0|`,
@@ -4378,7 +4235,7 @@ mod tests {
     /// A band's mask that drops points and is restored before the band's delays
     /// are sent again. RTKLIB `decode_sbstype18` leaves every entry in the band's
     /// table, and once the restored mask places each entry's point at its index
-    /// again, `searchigp` reads the entry there with its delay, GIVE and epoch.
+    /// again, reads the entry there with its delay, GIVE and epoch.
     /// The smaller mask leaves out band 0's first point, which gives every other
     /// entry's index to another point, and its 145 W column, whose entries it
     /// leaves past its points. Band 9 also carries 65 N 170 W, and lists it

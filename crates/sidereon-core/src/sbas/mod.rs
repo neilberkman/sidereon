@@ -32,9 +32,9 @@ pub mod source;
 /// [`SbasCorrectionStore::ingest`] retains masks, fast and long-term
 /// corrections, GEO navigation, ionospheric grids, and withdrawal or disable
 /// state. Fast and long-term corrections expire at RTKLIB's ages unless a
-/// freshness policy replaces them; ionospheric delay follows RTKLIB
-/// `sbsioncorr`, a 350-kilometer pierce-point shell with four-point or
-/// three-point interpolation over the cell `searchigp` selects, and broadcast
+/// freshness policy replaces them; ionospheric delay takes a 350-kilometer
+/// pierce-point shell with four-point or three-point interpolation over the
+/// grid points that ICAO Annex 10 and DO-229 select, and broadcast
 /// PRNs 120 through 158 map to SBAS slots 20 through 58.
 pub mod store;
 

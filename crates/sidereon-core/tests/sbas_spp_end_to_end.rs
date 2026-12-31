@@ -125,15 +125,15 @@ fn rotate_for_sagnac(pos: [f64; 3], tau_s: f64) -> [f64; 3] {
     let theta = OMEGA_E_DOT_RAD_S * tau_s;
     let (sin_theta, cos_theta) = libm::sincos(theta);
     [
-        cos_theta * pos[0] - sin_theta * pos[1],
-        sin_theta * pos[0] + cos_theta * pos[1],
+        cos_theta * pos[0] + sin_theta * pos[1],
+        cos_theta * pos[1] - sin_theta * pos[0],
         pos[2],
     ]
 }
 
 struct IonoContext<'a> {
-    receiver_geo: Wgs84Geodetic,
-    grid: &'a SbasIonoGrid,
+    /// Slant delay on L1 at an elevation and azimuth.
+    delay_m: &'a dyn Fn(f64, f64) -> f64,
     east: [f64; 3],
     north: [f64; 3],
     up: [f64; 3],
@@ -166,10 +166,7 @@ fn pseudorange_from_model(
     let los = unit(sub(sat_rot, receiver_ecef_m));
     let elevation = libm::asin(dot3(los, iono.up));
     let azimuth = libm::atan2(dot3(los, iono.east), dot3(los, iono.north));
-    let iono_m = iono
-        .grid
-        .slant_delay_m(iono.receiver_geo, elevation, azimuth, F_L1_HZ)
-        .expect("SBAS ionosphere covers synthetic line of sight");
+    let iono_m = (iono.delay_m)(elevation, azimuth);
     norm3(sub(sat_rot, receiver_ecef_m)) + receiver_clock_m - C_M_S * sat_clock_s + iono_m
 }
 
@@ -206,7 +203,7 @@ fn empty_long_half() -> SbasLongTermHalf {
     long_half(vec![long_record(0, [0; 3]), long_record(0, [0; 3])])
 }
 
-/// A uniform 5 m grid on the 5-degree cells RTKLIB `searchigp` selects, 30 degrees
+/// A uniform 5 m grid of 5-degree cells, 30 degrees
 /// either side of the receiver.
 fn iono_grid(lon_deg: f64) -> SbasIonoGrid {
     let mut points = Vec::new();
@@ -253,9 +250,12 @@ fn sbas_corrected_spp_with_geo_ranging_beats_uncorrected() {
     let east = unit([-up[1], up[0], 0.0]);
     let north = [0.0, 0.0, 1.0];
     let grid = iono_grid(lon_rad.to_degrees());
+    let grid_delay_m = |elevation, azimuth| {
+        grid.slant_delay_m(receiver_geo, elevation, azimuth, F_L1_HZ)
+            .expect("SBAS ionosphere covers synthetic line of sight")
+    };
     let iono_context = IonoContext {
-        receiver_geo,
-        grid: &grid,
+        delay_m: &grid_delay_m,
         east,
         north,
         up,
@@ -458,4 +458,148 @@ fn sbas_corrected_spp_with_geo_ranging_beats_uncorrected() {
         corrected_error_m < 1.0e-3,
         "corrected position should match the reference solve, got {corrected_error_m}"
     );
+}
+
+/// Delay of the row at `lat_deg`: 2 m up to 60 N, 10 m at 65 N, 4 m beyond.
+fn row_delay_m(lat_deg: i32) -> f64 {
+    match lat_deg {
+        ..=60 => 2.0,
+        65 => 10.0,
+        _ => 4.0,
+    }
+}
+
+/// A receiver at 62 N with a grid whose delays depend on the latitude alone. The ranges
+/// carry delays interpolated here between the rows at 55, 60, 65, 70 and 75 N, which ICAO
+/// Annex 10 selects where the mask has them, and the solve gives the receiver back. Ranges
+/// with the delays between the rows at 55, 65 and 75 N, the cells of RTKLIB, put it metres
+/// away.
+#[test]
+fn spp_beyond_55_degrees_takes_the_cells_of_5_degrees() {
+    let t_rx_j2000_s = epoch_to_j2000_s(epoch(433_754.4));
+    let (lat_rad, lon_rad) = (62.0_f64.to_radians(), 12.5_f64.to_radians());
+    let receiver_geo = Wgs84Geodetic::new(lat_rad, lon_rad, 0.0).expect("receiver");
+    let receiver_ecef = geodetic_to_itrf(receiver_geo).expect("ECEF").as_array();
+    let (sin_lat, cos_lat) = libm::sincos(lat_rad);
+    let (sin_lon, cos_lon) = libm::sincos(lon_rad);
+    let up = [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat];
+    let east = [-sin_lon, cos_lon, 0.0];
+    let north = [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat];
+
+    let mut points = Vec::new();
+    for lat_deg in [45, 50, 55, 60, 65, 70, 75] {
+        let spacing = if lat_deg > 60 { 10 } else { 5 };
+        for lon_deg in (-30..=60).step_by(spacing) {
+            points.push(SbasIgp {
+                lat_deg: f64::from(lat_deg),
+                lon_deg: f64::from(lon_deg),
+                vertical_delay_m: row_delay_m(lat_deg),
+                give_variance_m2: Some(0.2994),
+                t0_j2000_s: t_rx_j2000_s,
+            });
+        }
+    }
+    // Slant delay between the nearest of `rows` on both sides of the pierce point.
+    let between = |rows: &[i32], elevation: f64, azimuth: f64| {
+        let ratio = 6_378.136_3 / 6_728.136_3 * libm::cos(elevation);
+        let angle = core::f64::consts::FRAC_PI_2 - elevation - libm::asin(ratio);
+        let sine = sin_lat * libm::cos(angle) + cos_lat * libm::sin(angle) * libm::cos(azimuth);
+        let pierced_deg = libm::asin(sine).to_degrees();
+        let above = rows
+            .iter()
+            .position(|&row| f64::from(row) > pierced_deg)
+            .expect("rows on both sides");
+        let (south, north) = (rows[above - 1], rows[above]);
+        let y = (pierced_deg - f64::from(south)) / f64::from(north - south);
+        ((1.0 - y) * row_delay_m(south) + y * row_delay_m(north)) / (1.0 - ratio * ratio).sqrt()
+    };
+    let annex = |elevation, azimuth| between(&[45, 50, 55, 60, 65, 70, 75], elevation, azimuth);
+    let ten_degrees = |elevation, azimuth| between(&[45, 50, 55, 65, 75], elevation, azimuth);
+
+    let mut states = BTreeMap::new();
+    let looks = [
+        (80.0, 10.0),
+        (55.0, 20.0),
+        (40.0, 100.0),
+        (35.0, 180.0),
+        (50.0, 250.0),
+        (30.0, 310.0),
+        (25.0, 45.0),
+    ];
+    for (index, (elevation_deg, azimuth_deg)) in looks.into_iter().enumerate() {
+        let (sin_el, cos_el) = libm::sincos(f64::to_radians(elevation_deg));
+        let (sin_az, cos_az) = libm::sincos(f64::to_radians(azimuth_deg));
+        let los = add(
+            scale(up, sin_el),
+            add(scale(east, cos_el * sin_az), scale(north, cos_el * cos_az)),
+        );
+        states.insert(
+            gps(index as u8 + 1),
+            StaticState {
+                position_ecef_m: add(receiver_ecef, scale(los, 23_000_000.0)),
+                clock_s: 0.0,
+                iode: 7,
+            },
+        );
+    }
+    let broadcast = StaticBroadcast {
+        states,
+        dynamic_geo: None,
+    };
+    let error_m = |delay_m: &dyn Fn(f64, f64) -> f64| {
+        let iono = IonoContext {
+            delay_m,
+            east,
+            north,
+            up,
+        };
+        let observations = broadcast
+            .states
+            .keys()
+            .map(|&satellite_id| Observation {
+                satellite_id,
+                pseudorange_m: pseudorange_from_model(
+                    &broadcast,
+                    satellite_id,
+                    t_rx_j2000_s,
+                    receiver_ecef,
+                    35.0,
+                    &iono,
+                ),
+            })
+            .collect();
+        let inputs = SolveInputs {
+            observations,
+            t_rx_j2000_s,
+            t_rx_second_of_day_s: 433_754.4 % sidereon_core::constants::SECONDS_PER_DAY,
+            day_of_year: 1.0,
+            initial_guess: [
+                receiver_ecef[0] + 750.0,
+                receiver_ecef[1] - 500.0,
+                receiver_ecef[2] + 250.0,
+                0.0,
+            ],
+            corrections: Corrections::IONO,
+            klobuchar: KlobucharCoeffs {
+                alpha: [0.0; 4],
+                beta: [0.0; 4],
+            },
+            beidou_klobuchar: None,
+            galileo_nequick: None,
+            sbas_iono: Some(SbasIonoGrid::new(points.clone(), 0)),
+            glonass_channels: BTreeMap::new(),
+            met: SurfaceMet::default(),
+            robust: None,
+            pseudorange_code: sidereon_core::positioning::PseudorangeCode::SingleFrequency,
+            qzss_clock: sidereon_core::positioning::QzssClock::Gps,
+            troposphere_model: sidereon_core::positioning::TroposphereModel::Rtklib,
+        };
+        let solution = solve(&broadcast, &inputs, false).expect("solve");
+        assert_eq!(solution.used_sats.len(), looks.len());
+        norm3(sub(solution.position.as_array(), receiver_ecef))
+    };
+    let annex_m = error_m(&annex);
+    assert!(annex_m < 1.0e-3, "{annex_m}");
+    let ten_degrees_m = error_m(&ten_degrees);
+    assert!(ten_degrees_m > 1.0, "{ten_degrees_m}");
 }

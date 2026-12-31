@@ -125,22 +125,23 @@ impl Cell {
 /// Weights of the corners of a cell without the one at `absent`: those of the plane through
 /// the other three. `None` where the pierce point is outside their triangle.
 fn triangle_weights(absent: usize, x: f64, y: f64) -> Option<[f64; 4]> {
-    // The point at the right angle, whose weight is negative beyond the hypotenuse.
-    let (right_angle, weight) = match absent {
-        0 => (3, x + y - 1.0),
-        1 => (2, y - x),
-        2 => (1, x - y),
-        _ => (0, 1.0 - x - y),
-    };
-    if weight.is_nan() || weight < -TRIANGLE_EDGE {
-        return None;
-    }
     let mut weights = match absent {
         0 => [0.0, 1.0 - y, 1.0 - x, 0.0],
         1 => [1.0 - y, 0.0, 0.0, x],
         2 => [1.0 - x, 0.0, 0.0, y],
         _ => [0.0, x, y, 0.0],
     };
+    // The rest is the weight of the point at the right angle, negative beyond the
+    // hypotenuse. RTKLIB `sbsioncorr` subtracts in this order.
+    let (right_angle, weight) = match absent {
+        0 => (3, 1.0 - weights[2] - weights[1]),
+        1 => (2, 1.0 - weights[0] - weights[3]),
+        2 => (1, 1.0 - weights[0] - weights[3]),
+        _ => (0, 1.0 - weights[2] - weights[1]),
+    };
+    if weight.is_nan() || weight < -TRIANGLE_EDGE {
+        return None;
+    }
     weights[right_angle] = weight.max(0.0);
     Some(weights)
 }
@@ -259,5 +260,19 @@ mod tests {
         // 40 E is not selected, 140 W is.
         assert!(select(-77.5, lon_deg, |point| point != (-85, 40), false).is_some());
         assert!(select(-77.5, lon_deg, |point| point != (-85, -140), false).is_none());
+    }
+
+    /// Three corners have the weights of the plane through them, and a pierce point outside
+    /// their triangle has none.
+    #[test]
+    fn three_corner_weights_refuse_points_outside_the_triangle() {
+        assert_eq!(triangle_weights(3, 0.25, 0.5), Some([0.25, 0.25, 0.5, 0.0]));
+        assert_eq!(triangle_weights(3, 0.75, 0.5), None);
+        assert_eq!(triangle_weights(0, 0.75, 0.5), Some([0.0, 0.5, 0.25, 0.25]));
+        assert_eq!(triangle_weights(0, 0.25, 0.5), None);
+        assert_eq!(triangle_weights(1, 0.25, 0.5), Some([0.5, 0.0, 0.25, 0.25]));
+        assert_eq!(triangle_weights(1, 0.75, 0.5), None);
+        assert_eq!(triangle_weights(2, 0.75, 0.5), Some([0.25, 0.25, 0.0, 0.5]));
+        assert_eq!(triangle_weights(2, 0.25, 0.5), None);
     }
 }

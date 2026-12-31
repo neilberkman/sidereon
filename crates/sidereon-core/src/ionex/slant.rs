@@ -82,64 +82,13 @@ pub(crate) struct PiercePoint {
     pub lambda_ipp_deg: f64,
 }
 
-/// Compute the single-layer pierce-point geometry.
-///
-/// Inputs are the receiver geodetic latitude/longitude and the satellite
-/// azimuth/elevation in radians, plus the base radius and shell height in
-/// kilometers. The earth-central angle uses the full spherical-trig `asin` form
-/// (not a small-angle approximation).
-pub(crate) fn pierce_point(
-    lat_rad: f64,
-    lon_rad: f64,
-    az_rad: f64,
-    el_rad: f64,
-    re_km: f64,
-    h_km: f64,
-) -> PiercePoint {
-    let s = re_km / (re_km + h_km) * libm::cos(el_rad);
-
-    // Earth-central angle from receiver to pierce point.
-    let psi = PI / 2.0 - el_rad - libm::asin(sine_argument(s));
-
-    let phi_ipp = libm::asin(sine_argument(
-        libm::sin(lat_rad) * libm::cos(psi)
-            + libm::cos(lat_rad) * libm::sin(psi) * libm::cos(az_rad),
-    ));
-    // A pierce point at a pole lies on every meridian, and the quotient that
-    // names its longitude divides by the cosine of its latitude, which is that
-    // close to zero there. `cos` never returns zero for a finite argument -- at
-    // `pi/2` it is about 6.1e-17 -- so the test is a tolerance, not equality:
-    // dividing by that value instead sends the quotient past the domain, and
-    // the clamp below would turn it into the receiver's meridian a quarter turn
-    // off. The receiver's meridian is one of the meridians through the pole,
-    // and the grid rows meet there, so the value read does not depend on which
-    // is taken.
-    let cos_phi_ipp = libm::cos(phi_ipp);
-    let lambda_ipp = if cos_phi_ipp.abs() <= POLE_COS_TOLERANCE {
-        lon_rad
-    } else {
-        lon_rad
-            + libm::asin(sine_argument(
-                libm::sin(psi) * libm::sin(az_rad) / cos_phi_ipp,
-            ))
-    };
-
-    PiercePoint {
-        s,
-        psi,
-        phi_ipp_rad: phi_ipp,
-        lambda_ipp_rad: lambda_ipp,
-        phi_ipp_deg: phi_ipp * RAD_TO_DEG,
-        lambda_ipp_deg: lambda_ipp * RAD_TO_DEG,
-    }
-}
-
 /// Single-layer pierce point as RTKLIB `ionppp` forms it.
 ///
 /// The receiver lies on the sphere of radius `r = Re + h / 1000`, with `h` its
 /// height in meters, and the shell-scaled cosine is `s = r / (Re + H) cos(E)`;
-/// on the base sphere (`h = 0`) that is the cosine of [`pierce_point`]. The
-/// earth-central angle and the latitude are formed from it as there. A receiver
+/// on the base sphere (`h = 0`) that is `Re / (Re + H) cos(E)`. The
+/// earth-central angle is `psi = pi/2 - E - asin(s)`, and the latitude the
+/// arcsine of `sin(phi) cos(psi) + cos(phi) sin(psi) cos(A)`. A receiver
 /// poleward of 70 degrees whose line of sight carries the pierce point across
 /// the pole, which `ionppp` tells by
 /// `tan(psi) cos(A) > tan(pi/2 - |phi|)` (with the sign of `cos(A)` taken

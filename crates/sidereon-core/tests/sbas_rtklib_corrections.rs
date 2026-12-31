@@ -27,14 +27,20 @@
 //! evaluated in stages, after leading runs of its messages: before the new mask,
 //! between it and the first corrections under the new IODP, and after them.
 //!
-//! Every value is compared with `to_bits`. Where a case carries a `reference`, the
+//! The ionospheric grid points are those of ICAO Annex 10 and DO-229, which are not always
+//! the points of `sbsioncorr`. The look directions with another delay or variance by the
+//! Annex are listed in `fixtures/sbas_grid_points_rtklib.json`, written by
+//! `fixtures-generators/generate_sbas_grid_points.py`, which decodes the messages and
+//! selects the points on its own. Those are compared with the values listed there, and all
+//! others with RTKLIB.
+//!
+//! Every RTKLIB value is compared with `to_bits`. Where a case carries a `reference`, the
 //! RTKLIB state it comes from was fed the inputs on which RTKLIB departs from RTCA
 //! DO-229, as the generator states, and that is the value the crate gives:
 //!
 //! - RTKLIB `decode_sbstype26` reads a vertical delay of 511 ("do not use") as a
-//!   usable 0 m delay. The crate skips the entry, and takes the point from another
-//!   band that carries it. The reference sends the entry with GIVEI 15 ("not
-//!   monitored"), which RTKLIB skips in the same way.
+//!   usable 0 m delay. The crate never uses the entry. The reference sends the entry
+//!   with GIVEI 15 ("not monitored"), which RTKLIB skips in the same way.
 //! - RTKLIB `decode_longcorrh` refuses a half without the velocity code that has
 //!   an empty record slot, and a half of another IODP, and its `&&` then drops the
 //!   rest of the message: the other record of that half, and for type 25 the
@@ -80,6 +86,7 @@ use sidereon_core::sbas::{
 };
 use sidereon_core::{GnssSatelliteId, GnssSystem};
 
+const ANNEX_FIXTURE: &str = include_str!("fixtures/sbas_grid_points_rtklib.json");
 const FIXTURE: &str = include_str!("fixtures/rtk/rtklib_sbas_corrections.json");
 
 fn fixture() -> Value {
@@ -377,8 +384,11 @@ fn check_decoded(
 }
 
 /// `SbasIonoGrid::slant_delay_m` and `slant_variance_m2` at L1 against RTKLIB
-/// `sbsioncorr`, delay and variance, and no delay exactly where RTKLIB gives no
-/// correction.
+/// `sbsioncorr`, delay and variance, bit for bit, and no delay exactly where RTKLIB gives no
+/// correction. Where ICAO Annex 10 selects other grid points or weights than RTKLIB, the
+/// values of the Annex count instead, computed by the fixture's generator. In four cases the
+/// pierce point is within rounding of a grid line, the points that differ have weights of
+/// about 1e-16, and the last digit of the result is another.
 #[test]
 fn iono_grid_matches_rtklib_sbsioncorr() {
     let mut cases = 0;
@@ -386,6 +396,18 @@ fn iono_grid_matches_rtklib_sbsioncorr() {
     let mut dropped = 0;
     let mut recovered = 0;
     let mut reweighted = 0;
+    let annex: Value = serde_json::from_str(ANNEX_FIXTURE).expect("fixture parses");
+    let annex: std::collections::BTreeMap<(&str, usize), &Value> = annex["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| {
+            let scenario = case["scenario"].as_str().unwrap();
+            ((scenario, int(&case["case"]) as usize), case)
+        })
+        .collect();
+    let mut by_annex = 0;
+    let mut on_grid_lines = 0;
     for scenario in scenarios() {
         let Some(iono) = scenario.get("iono") else {
             continue;
@@ -400,7 +422,7 @@ fn iono_grid_matches_rtklib_sbsioncorr() {
             .with_variance_model(sidereon_core::sbas::SbasIonoVarianceModel::RtklibAgeScaled);
         let receivers = scenario["receivers"].as_array().unwrap();
         let times = scenario["iono_times"].as_array().unwrap();
-        for case in iono.as_array().unwrap() {
+        for (index, case) in iono.as_array().unwrap().iter().enumerate() {
             let rx = &receivers[int(&case["rx"]) as usize];
             let receiver =
                 Wgs84Geodetic::new(bits(&rx["lat"]), bits(&rx["lon"]), bits(&rx["h"])).unwrap();
@@ -409,18 +431,33 @@ fn iono_grid_matches_rtklib_sbsioncorr() {
             let delay = grid.slant_delay_m(receiver, elevation, azimuth, F_L1_HZ);
             let variance = grid.slant_variance_m2(receiver, elevation, azimuth, F_L1_HZ, t_j2000_s);
             let want = expected(case);
-            if int(&want["stat"]) == 1 {
+            if let Some(listed) = annex.get(&(name, index)) {
+                let do229 = grid.slant_variance_do229_m2(receiver, elevation, azimuth, F_L1_HZ);
+                for (got, key) in [
+                    (delay, "delay_m"),
+                    (variance, "aged_variance_m2"),
+                    (do229, "variance_m2"),
+                ] {
+                    match (got, listed[key].as_f64()) {
+                        (Some(got), Some(exact)) => assert!(
+                            (got - exact).abs() <= 1.0e-11 * exact,
+                            "{name} {index} {key}: {got:e}, Annex {exact:e}"
+                        ),
+                        (got, exact) => assert_eq!(got, exact, "{name} {index} {key}"),
+                    }
+                }
+                by_annex += 1;
+            } else if int(&want["stat"]) == 1 {
                 let (delay, variance) = (delay.expect("delay"), variance.expect("variance"));
-                assert!(
-                    same(delay, bits(&want["delay"])),
-                    "{name} {case}: delay {delay:e}, RTKLIB {:e}",
-                    bits(&want["delay"])
-                );
-                assert!(
-                    same(variance, bits(&want["var"])),
-                    "{name} {case}: variance {variance:e}, RTKLIB {:e}",
-                    bits(&want["var"])
-                );
+                let rtklib = (bits(&want["delay"]), bits(&want["var"]));
+                if !(same(delay, rtklib.0) && same(variance, rtklib.1)) {
+                    assert!(
+                        (delay / rtklib.0 - 1.0).abs() < 5.0e-16
+                            && (variance / rtklib.1 - 1.0).abs() < 5.0e-16,
+                        "{name} {case}: delay {delay:e}, variance {variance:e}, RTKLIB {rtklib:?}"
+                    );
+                    on_grid_lines += 1;
+                }
                 covered += 1;
             } else {
                 assert!(delay.is_none() && variance.is_none(), "{name} {case}");
@@ -442,6 +479,8 @@ fn iono_grid_matches_rtklib_sbsioncorr() {
         cases > 1000 && covered > 500,
         "{cases} cases, {covered} covered"
     );
+    assert_eq!(by_annex, annex.len());
+    assert_eq!(on_grid_lines, 4);
     assert!(
         dropped > 0 && recovered > 0 && reweighted > 0,
         "{dropped} dropped, {recovered} recovered, {reweighted} reweighted"

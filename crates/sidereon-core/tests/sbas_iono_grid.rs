@@ -1,5 +1,6 @@
-//! Closed forms of the RTKLIB `sbsioncorr` interpolation on hand-built grids. The
-//! bits of the same path are pinned to RTKLIB itself by `sbas_rtklib_corrections.rs`.
+//! Closed forms of the interpolation of SBAS ionospheric delays on hand-built grids. The
+//! bits of the same path are pinned to RTKLIB `sbsioncorr`, where it takes the same grid
+//! points, by `sbas_rtklib_corrections.rs`.
 
 use sidereon_core::constants::F_L1_HZ;
 use sidereon_core::frame::Wgs84Geodetic;
@@ -38,8 +39,8 @@ fn four_point_stencil_interpolates_at_zenith_ipp() {
     assert!((delay - 2.5).abs() < 1.0e-12);
 }
 
-/// Without the north-east corner, RTKLIB weighs the south-west corner
-/// `1 - x - y`, the north-west `y` and the south-east `x`, and gives no delay
+/// Without the north-east corner the south-west corner has the weight
+/// `1 - x - y`, the north-west `y` and the south-east `x`, and there is no delay
 /// where `1 - x - y` is negative.
 #[test]
 fn three_point_stencil_uses_plane_through_active_points() {
@@ -52,8 +53,9 @@ fn three_point_stencil_uses_plane_through_active_points() {
     assert!(zenith_delay(&grid, 2.5, 3.75).is_none());
 }
 
-/// Between 75 and 85 degrees the 85-degree corners are 90 degrees apart, and
-/// the pierce point's fractions are taken in the 10-degree cell.
+/// Between 75 and 85 degrees the 85-degree points are 90 degrees apart without a point
+/// that only band 9 has, and are interpolated to the longitudes of those at 75: half of 3 m
+/// and half of 6 + 2 * 5 / 90 m.
 #[test]
 fn near_pole_cell_interpolates() {
     let grid = SbasIonoGrid::new(
@@ -66,22 +68,47 @@ fn near_pole_cell_interpolates() {
         0,
     );
     let delay = zenith_delay(&grid, 80.0, 5.0).expect("covered IPP");
-    assert!((delay - 5.0).abs() < 1.0e-12, "{delay}");
+    assert!((delay - 82.0 / 18.0).abs() < 1.0e-12, "{delay}");
 }
 
-/// RTKLIB gives no correction above 85 degrees.
+/// Beyond 85 degrees the four points at 85 degrees are taken. At the pole each weighs a
+/// quarter; at 87 N 9 E, `y` is 0.2 and `x` 0.1 * 0.6 + 0.2 = 0.26.
 #[test]
-fn above_85_degrees_returns_none() {
+fn above_85_degrees_takes_the_four_polar_points() {
+    let mut points = vec![
+        igp(85.0, 0.0, 1.0),
+        igp(85.0, 90.0, 2.0),
+        igp(85.0, -180.0, 4.0),
+        igp(85.0, -90.0, 8.0),
+    ];
+    let grid = SbasIonoGrid::new(points.clone(), 0);
+    let pole = zenith_delay(&grid, 90.0, 10.0).expect("pole");
+    assert!((pole - 3.75).abs() < 1.0e-12, "{pole}");
+    let delay = zenith_delay(&grid, 87.0, 9.0).expect("polar cap");
+    let expected = 0.74 * 0.8 + 0.26 * 0.8 * 2.0 + 0.26 * 0.2 * 4.0 + 0.74 * 0.2 * 8.0;
+    assert!((delay - expected).abs() < 1.0e-12, "{delay}");
+    points.pop();
+    assert!(zenith_delay(&SbasIonoGrid::new(points, 0), 87.0, 9.0).is_none());
+}
+
+/// At 59.9 N 2.5 E the cell from 55 to 60 N is taken, not the one from 55 to 65 N, whose
+/// points give 5.92 m.
+#[test]
+fn a_cell_of_5_degrees_comes_first_beyond_55_degrees() {
     let grid = SbasIonoGrid::new(
         vec![
-            igp(85.0, 0.0, 1.0),
-            igp(85.0, 90.0, 1.0),
-            igp(85.0, -90.0, 1.0),
-            igp(85.0, -180.0, 1.0),
+            igp(55.0, 0.0, 2.0),
+            igp(55.0, 5.0, 2.0),
+            igp(55.0, 10.0, 2.0),
+            igp(60.0, 0.0, 2.0),
+            igp(60.0, 5.0, 2.0),
+            igp(65.0, 0.0, 10.0),
+            igp(65.0, 10.0, 10.0),
         ],
         0,
     );
-    assert!(zenith_delay(&grid, 87.0, 10.0).is_none());
+    let delay = zenith_delay(&grid, 59.9, 2.5).expect("covered");
+    assert!((delay - 2.0).abs() < 1.0e-12, "{delay}");
 }
 
 #[test]

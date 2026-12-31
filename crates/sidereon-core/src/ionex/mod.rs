@@ -449,7 +449,6 @@ pub(crate) use klobuchar::{
 };
 #[cfg(all(test, sidereon_repo_tests))]
 pub(crate) use klobuchar::{klobuchar_coefficients, klobuchar_l1_components};
-pub(crate) use slant::pierce_point;
 
 pub(crate) fn ionex_epoch_from_j2000_seconds(seconds: i64) -> Instant {
     instant_from_j2000_seconds(TimeScale::Utc, seconds)
