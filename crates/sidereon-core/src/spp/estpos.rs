@@ -494,11 +494,8 @@ fn ionosphere(
             } else {
                 carrier_hz
             };
-            let delay = grid
-                .slant_delay_m(geo, azel[1], azel[0], frequency)
-                .ok_or(RejectionReason::SbasIonoUncovered)?;
-            let variance = grid
-                .slant_variance_m2(geo, azel[1], azel[0], frequency, config.sbas_epoch_s)
+            let (delay, variance) = grid
+                .slant_delay_and_variance(geo, azel[1], azel[0], frequency, config.sbas_epoch_s)
                 .ok_or(RejectionReason::SbasIonoUncovered)?;
             on_carrier(0.0, 0.0)?;
             Ok((delay, variance))

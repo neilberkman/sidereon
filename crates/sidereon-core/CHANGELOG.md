@@ -7,6 +7,7 @@ All notable changes to `sidereon-core` are documented here.
 ### Changed
 
 - `DegradationParams::default()` is the case in which the degradation parameters are not applied: `eps_fc_m` is 8, where it was 0. ICAO Annex 10 (Volume I, Appendix B, 3.5.5.6.2) adds 8 m to the UDRE sigma for a receiver that applies SBAS corrections without them, so the former default was too small for everybody who did not compute the terms. Default protection levels get larger: for UDREI 5 `sigma_flt_m_for_udrei` gives 8.91 m, where it gave 0.91 m. If your degradation terms are known to be zero, write `DegradationParams::none()`, which keeps its zeros and the former numbers. If you compute the terms, set all of them, `eps_fc_m` too: `..Default::default()` now brings the 8 m. The 8 m stand in `eps_fc_m` and are used with `rss_udre` true as well, as one term of the root sum square, which the Annex does not provide for. If you set `rss_udre` or any term, start from `DegradationParams::none()`.
+- `SbasIonoGrid` finds its points through a sorted index. With every IGP mask full and 12 satellites, a delay takes 0.4 to 0.6 us, where 4.17.0 took 1.0 to 1.2, and a single-point solve with the grid 40 to 46 us, where it took 110 to 137. The ingestion of all masks and delays takes 0.6 ms, where it took 0.9. `SbasIonoGrid::new` builds the index: 14 to 40 us for 2,040 points, depending on their order.
 
 ### Fixed
 
