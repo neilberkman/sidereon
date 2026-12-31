@@ -6,6 +6,11 @@
 !/corpus/gnss_attitude/
 /corpus/gnss_attitude/*
 !/corpus/gnss_attitude/regression-compensated-normal-sun-angle-overflow
+!/corpus/gnss_attitude/regression-dyb-subnormal-cross
+!/corpus/gnss_attitude/regression-nearly-collinear-orbit-normal
+!/corpus/gnss_attitude/regression-orbit-normal-subnormal-cross
+!/corpus/gnss_attitude/regression-radial-sun-nearly-radial-velocity
+!/corpus/gnss_attitude/regression-dyb-shorter-than-the-norm-range
 # Keep the exact scheduled-fuzz reproducer for the repair round-trip gate while
 # continuing to ignore libFuzzer's generated corpus growth.
 !/corpus/rinex_qc_repair_roundtrip/

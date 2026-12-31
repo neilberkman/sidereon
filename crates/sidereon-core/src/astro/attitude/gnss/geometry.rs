@@ -7,6 +7,12 @@ use crate::astro::math::vec3::{add3, cross3, dot3, neg3, norm3, scale3, sub3, un
 use crate::tolerances::YAW_SINGULARITY_EPS_RAD;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+/// The square of the sine `2^-10` of the angle between two vectors below which
+/// their unit normal comes from the compensated product. The plain product of
+/// unit vectors is off by a few units in the last place of 1, so above this
+/// angle its direction is within `1e-12`.
+pub(super) const NEAR_PARALLEL_SINE_SQUARED: f64 = 1.0 / (1_u64 << 20) as f64;
+
 /// Nominal yaw steering formed with RTKLIB's `sat_yaw` and `yaw_angle`
 /// arithmetic, in the same operation order.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,21 +55,58 @@ pub(crate) fn rtklib_nominal_yaw(
     };
     let (es, esun, en, ep) = match (unit(position), unit(sun), unit(n), unit(p)) {
         (Some(es), Some(esun), Some(en), Some(ep)) => (es, esun, en, ep),
-        _ => {
-            let position = scaled(position);
-            let sun = scaled(sun);
-            let n = position.cross(scaled(velocity));
-            let p = sun.cross(n);
-            let components = |v: Vec3| [v.x, v.y, v.z];
-            (
-                components(position.normalize()?.0),
-                components(sun.normalize()?.0),
-                components(n.normalize()?.0),
-                components(p.normalize()?.0),
-            )
-        }
+        _ => return compensated_nominal_yaw(position, velocity, sun),
     };
+    Some(nominal_yaw_from_units(es, esun, en, ep))
+}
 
+/// [`rtklib_nominal_yaw`] with unit vectors from compensated products with a
+/// separate exponent.
+fn compensated_nominal_yaw(
+    position: [f64; 3],
+    velocity: [f64; 3],
+    sun: [f64; 3],
+) -> Option<RtklibNominalYaw> {
+    let position = scaled(position);
+    let sun = scaled(sun);
+    let n = position.cross(scaled(velocity));
+    let p = sun.cross(n);
+    let components = |v: Vec3| [v.x, v.y, v.z];
+    Some(nominal_yaw_from_units(
+        components(position.normalize()?.0),
+        components(sun.normalize()?.0),
+        components(n.normalize()?.0),
+        components(p.normalize()?.0),
+    ))
+}
+
+/// Nominal yaw steering with the Sun parallel or antiparallel to the position:
+/// [`rtklib_nominal_yaw`], or [`compensated_nominal_yaw`] where the plain
+/// products leave its axes out of the right angle or its vectors out of unit
+/// length.
+pub(super) fn radial_sun_nominal_yaw(sample: &AttitudeSample) -> Option<RtklibNominalYaw> {
+    let (r, v, s) = (
+        sample.position_m,
+        sample.velocity_m_s,
+        sample.sun_position_m,
+    );
+    let n = cross3(r, v);
+    let p = cross3(s, n);
+    if nearly_parallel(r, v, n) || [r, s, n, p].iter().any(|&a| !dot3(a, a).is_normal()) {
+        compensated_nominal_yaw(r, v, s)
+    } else {
+        rtklib_nominal_yaw(r, v, s)
+    }
+}
+
+/// The yaw and axes RTKLIB forms from the unit position `es`, Sun `esun`, orbit
+/// normal `en` and `sun x normal` `ep`.
+fn nominal_yaw_from_units(
+    es: [f64; 3],
+    esun: [f64; 3],
+    en: [f64; 3],
+    ep: [f64; 3],
+) -> RtklibNominalYaw {
     let beta = beta_angle_from_cos_rad(dot3(esun, en));
     let ee = libm::acos(dot3(es, ep).clamp(-1.0, 1.0));
     let mut mu = PI / 2.0 + if dot3(es, esun) <= 0.0 { -ee } else { ee };
@@ -80,20 +123,24 @@ pub(crate) fn rtklib_nominal_yaw(
     let siny = libm::sin(yaw);
     let x = add3(scale3(en, -siny), scale3(ex, cosy));
     let y = add3(scale3(en, -cosy), scale3(ex, -siny));
-    Some(RtklibNominalYaw {
+    RtklibNominalYaw {
         yaw_rad: yaw,
         beta_rad: beta,
         x,
         y,
         e_r: es,
-    })
+    }
 }
 
 /// Sun elevation above the orbit plane using RTKLIB's formula
-/// (`pi / 2 - acos(unit(sun) . unit(position x velocity))`).
+/// (`pi / 2 - acos(unit(sun) . unit(position x velocity))`), with a compensated
+/// normal where position and velocity are nearly parallel.
 pub(super) fn rtklib_beta(position: [f64; 3], velocity: [f64; 3], sun: [f64; 3]) -> Option<f64> {
     let n = cross3(position, velocity);
-    if dot3(sun, sun).is_normal() && dot3(n, n).is_normal() {
+    if dot3(sun, sun).is_normal()
+        && dot3(n, n).is_normal()
+        && !nearly_parallel(position, velocity, n)
+    {
         return Some(beta_angle_from_cos_rad(dot3(unit3(sun)?, unit3(n)?)));
     }
     let (sun, _) = scaled(sun).normalize()?;
@@ -119,6 +166,12 @@ fn scaled_normal(sample: &AttitudeSample) -> ScaledVec3 {
 pub(super) fn scaled_beta(sample: &AttitudeSample) -> Option<f64> {
     scaled_angle(scaled(sample.sun_position_m), scaled_normal(sample))
         .map(|angle| FRAC_PI_2 - angle)
+}
+
+/// Whether the rounding of the plain product `h = r x v` turns the unit normal
+/// out of the right angle to the position by more than `1e-12`.
+fn nearly_parallel(r: [f64; 3], v: [f64; 3], h: [f64; 3]) -> bool {
+    dot3(h, h) <= NEAR_PARALLEL_SINE_SQUARED * dot3(r, r) * dot3(v, v)
 }
 
 fn cross_loses_precision(r: [f64; 3], v: [f64; 3], h: [f64; 3]) -> bool {
@@ -340,7 +393,7 @@ impl Context {
         let r = sample.position_m;
         let v = sample.velocity_m_s;
         let h = cross3(r, v);
-        if cross_loses_precision(r, v, h) {
+        if nearly_parallel(r, v, h) || cross_loses_precision(r, v, h) {
             let compensated = super::orekit::orbit_normal(sample);
             if h != [compensated.x, compensated.y, compensated.z] {
                 return Self::with_scaled_normal(t_s, sample);
