@@ -169,9 +169,11 @@ pub(super) fn scaled_beta(sample: &AttitudeSample) -> Option<f64> {
 }
 
 /// Whether the rounding of the plain product `h = r x v` turns the unit normal
-/// out of the right angle to the position by more than `1e-12`.
+/// out of the right angle to the position by more than `1e-12`, or the squares
+/// are outside the normal range and cannot tell.
 fn nearly_parallel(r: [f64; 3], v: [f64; 3], h: [f64; 3]) -> bool {
-    dot3(h, h) <= NEAR_PARALLEL_SINE_SQUARED * dot3(r, r) * dot3(v, v)
+    let (r2, v2) = (dot3(r, r), dot3(v, v));
+    !r2.is_normal() || !v2.is_normal() || dot3(h, h) <= NEAR_PARALLEL_SINE_SQUARED * r2 * v2
 }
 
 fn cross_loses_precision(r: [f64; 3], v: [f64; 3], h: [f64; 3]) -> bool {

@@ -10313,6 +10313,62 @@ fn dyb_axes_exist_unless_the_sun_is_exactly_radial() {
 }
 
 #[test]
+fn nearly_radial_motion_is_found_where_a_square_underflows() {
+    // The square of the velocity is zero and that of the cross product normal.
+    let position = [
+        -8.521_993_454_817_953e19,
+        2.284_944_770_668_798e19,
+        4.706_873_160_712_244e19,
+    ];
+    let velocity = [
+        -8.522_002_245_144_104e-166,
+        2.284_946_975_213_805_3e-166,
+        4.706_877_388_021_964_7e-166,
+    ];
+    let nominal =
+        nominal_yaw(position, velocity, position.map(|x| 8192.0 * x)).expect("nominal yaw");
+    let error = orthonormality_error([nominal.body_x, nominal.body_y, nominal.body_z]);
+    assert!(error <= 1.0e-12, "{error:e} {nominal:?}");
+
+    let sample = AttitudeSample {
+        position_m: position,
+        velocity_m_s: velocity,
+        sun_position_m: [
+            127_088_870_239.843_95,
+            74_928_740_314.512_57,
+            -24_784_328_436.341_37,
+        ],
+    };
+    let eval = gnss_attitude_with_turn_timing(
+        &GnssAttitudeLaw::OrbitNormal,
+        &|_: f64| Some(sample),
+        0.0,
+        TurnTiming::Geometric,
+    )
+    .expect("orbit-normal attitude");
+    let error = orthonormality_error([eval.body_x, eval.body_y, eval.body_z]);
+    assert!(error <= 1.0e-12, "{error:e} {eval:?}");
+
+    // Powers of two leave the directions alone, so beta does not depend on
+    // which of the two squares underflows.
+    let position = [2.0e7, 1.0e7, 1.3e7];
+    let velocity = [2.0e3, 1.0e3, 1.3e3 + 2.0e-5];
+    let sun = [1.0e11, -9.0e10, 3.0e10];
+    let beta = |r_exponent: i32, v_exponent: i32| {
+        geometry::rtklib_beta(
+            position.map(|x| libm::ldexp(x, r_exponent)),
+            velocity.map(|x| libm::ldexp(x, v_exponent)),
+            sun,
+        )
+        .expect("beta")
+    };
+    for (r_exponent, v_exponent) in [(-590, 320), (320, -590)] {
+        let difference = (beta(r_exponent, v_exponent) - beta(0, 0)).abs();
+        assert!(difference <= 1.0e-14, "{difference:e}");
+    }
+}
+
+#[test]
 fn nominal_axes_are_orthonormal_for_nearly_radial_motion_toward_the_sun() {
     let position = [
         -10_508_463.080_710_577,
