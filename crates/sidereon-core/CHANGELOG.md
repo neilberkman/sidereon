@@ -12,6 +12,16 @@ All notable changes to `sidereon-core` are documented here.
   - `eps_iono_m` is added to the GIVE sigma of each grid point, before the interpolation and the obliquity factor. It was added after both, which is too small by up to the obliquity factor where the message has `RSS_iono` 0. Where it has `RSS_iono` 1, the old sigma could be too small or too large, and the new one is an upper bound.
 - `sigma_flt_m_for_udrei` gives every sigma within the range of binary64, with `rss_udre` false and true. It gave `None` where a square is beyond that range, as for `eps_fc_m` 1e200.
 - `SbasErrorModel::from_store` multiplies the ionospheric sigma of GLONASS satellites, `eps_iono_m` included, by the square of the ratio of their L1 carrier to that of GPS. It used the GPS value, too small by up to 3.8 %, since 0.15.0. The frequency channel is not in the store, so the ratio is that of the highest channel, 1605.375 MHz: 1.0384 for every GLONASS satellite, an upper bound for the lower channels.
+- `SbasIonoGrid::variance_at_ipp`, and `SbasErrorModel::from_store` through it, take the grid points that ICAO Annex 10 (3.5.5.5.4) and DO-229 select from the IGP mask. They took the nearest rows and columns with a usable point, whatever their distance, and with three points extrapolated outside their triangle. The GIVE sigma could be too small, also with the default `DegradationParams`, or stand where no correction may be used, in every version from 0.15.0 to 4.17.0. `slant_delay_m` and the `slant_variance` functions are unchanged; they keep the points of RTKLIB, and the documentation of `from_store` says where the two differ.
+  - Refused now, with `None` and with `SbasPlError::InvalidErrorModel` from `from_store`:
+    - The mask has only three points of the cell, the pierce point is outside their triangle, and no cell of 10 by 10 degrees holds it.
+    - The mask has all four, one is not monitored, and the pierce point is outside the triangle of the others. A larger cell is not tried.
+    - A selected point is "do not use" (delay 511), has no delay so far, or has no valid GIVE variance.
+    - Two selected points are not monitored, or one poleward of 75 degrees.
+    - Only a cell larger than 10 by 10 degrees holds the pierce point.
+  - Changed: the cell is 5 by 5 degrees and then 10 by 10 up to 60 degrees of latitude, and 5 by 10 and then 10 by 10 up to 75. Another cell gives another sigma, smaller or larger. Where the same four points are selected the result is the same to the last bit; with the same three points it can differ in the last digits.
+  - Given now, where there was no result or one from other points: pierce points between 75 and 85 degrees from two points at 75 and two at 85, beyond 85 degrees from the four points at 85, and in the cells across 180 degrees of longitude.
+  - For a grid made with `SbasIonoGrid::new` the listed points are the mask. Points off the grid of DO-229, whose coordinates are multiples of 5 degrees, are not selected any more.
 
 ### Documentation
 

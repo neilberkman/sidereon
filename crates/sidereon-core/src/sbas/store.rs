@@ -9,6 +9,7 @@ use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::staleness::StalenessPolicy;
 use crate::tolerances::SBAS_IGP_COORD_EPS_DEG;
 
+use super::grid_points::{self, GridPoint};
 use super::message::{
     SbasGeoNav, SbasIgpMask, SbasIntegrity, SbasIonoDelays, SbasLongTermHalf, SbasLongTermRecord,
     SbasMessage, SbasMixedCorrections,
@@ -214,6 +215,9 @@ pub struct SbasIonoGrid {
     /// by band and then by index, the order in which RTKLIB `searchigp` scans
     /// its band tables. Empty for a grid built by [`SbasIonoGrid::new`].
     band_entries: Vec<SbasBandIgp>,
+    /// The points of each band's latest mask, sorted. Empty for a grid built by
+    /// [`SbasIonoGrid::new`], whose listed points are its mask.
+    band_masks: BTreeMap<u8, Vec<GridPoint>>,
     /// Number of band entries written so far, which orders them by arrival.
     entries_written: u64,
     /// IODI of the latest ionospheric delay message the grid took entries from.
@@ -285,12 +289,16 @@ pub struct SbasUnavailableIgp {
 
 impl SbasIonoGrid {
     /// Construct an ionospheric grid from IGP records and the IODI value,
-    /// with no unavailable points.
+    /// with no unavailable points. For [`Self::variance_at_ipp`] the records are the
+    /// points of the IGP mask. A grid made from the [`Self::igps`] of another one does not
+    /// know that grid's points that are not monitored or "do not use", so it can give a
+    /// variance where the other gives none.
     pub fn new(igps: Vec<SbasIgp>, iodi: u8) -> Self {
         Self {
             igps,
             unavailable: Vec::new(),
             band_entries: Vec::new(),
+            band_masks: BTreeMap::new(),
             entries_written: 0,
             iodi,
             variance_model: SbasIonoVarianceModel::default(),
@@ -698,6 +706,7 @@ impl SbasIonoGrid {
     /// others aside. Each point whose latest entry read changes is listed with
     /// its new latest entry, or not at all.
     fn apply_band_mask(&mut self, band: u8, positions: &[usize]) {
+        self.band_masks.insert(band, mask_points(band, positions));
         let changed: Vec<usize> = self
             .band_entries
             .iter()
@@ -729,97 +738,146 @@ impl SbasIonoGrid {
         }
     }
 
-    /// Interpolate the vertical GIVE variance at an ionospheric pierce point.
+    /// Variance (m²) of the vertical ionospheric delay at a pierce point, in degrees: the
+    /// GIVE variances of the grid points that ICAO Annex 10 (Volume I, Appendix B,
+    /// 3.5.5.5.4) and DO-229 select, times their interpolation weights.
+    ///
+    /// The points are selected from the IGP mask alone, the latest one of each band; for a
+    /// grid built by [`Self::new`] the points of [`Self::igps`] are the mask:
+    ///
+    /// - Up to 60 degrees of latitude: a cell of 5 by 5 degrees, or three of its corners
+    ///   whose triangle holds the pierce point, or else a cell of 10 by 10 degrees, or
+    ///   three of its corners.
+    /// - Up to 75 degrees: the same with cells of 5 degrees of latitude by 10 of longitude,
+    ///   and then 10 by 10.
+    /// - Up to 85 degrees: the two nearest points at 75 degrees and the two nearest at 85,
+    ///   which are 30 degrees of longitude apart where band 9 or 10 is used, and else 90.
+    ///   In a grid built by [`Self::new`] that band is used where a point is listed that
+    ///   only it has.
+    /// - Beyond: the four points at 85 N and 180 W, 90 W, 0 and 90 E, or at 85 S and 140 W,
+    ///   50 W, 40 E and 130 E.
+    ///
+    /// Where one of four selected points is not monitored and the pierce point is not
+    /// beyond 75 degrees, the other three are used if their triangle holds it.
+    ///
+    /// `None` where no points are selected, where a selected point is "do not use" (delay
+    /// 511) or had no delay so far, where a selected point is not monitored and the other
+    /// three cannot be used, or where a point that is used has no finite, non-negative GIVE
+    /// variance.
+    ///
+    /// These are not always the points of [`Self::slant_delay_m`], which takes the cell of
+    /// RTKLIB `searchigp` from the usable points. The variance belongs to a delay formed
+    /// from the points selected here: where the two differ, a protection level from it does
+    /// not cover a solution corrected with `slant_delay_m`.
+    ///
+    /// One departure from ICAO Annex 10, 3.5.8.1.2.3, which allows a delay and GIVEI only
+    /// while their IODI is that of the band's mask: under a new mask they stay in use for
+    /// the point they were sent for, as [`SbasIonoGrid`] states, until a delay message
+    /// replaces them.
     pub fn variance_at_ipp(&self, lat_deg: f64, lon_deg: f64) -> Option<f64> {
-        let variance_m2 = self
-            .delay_variance_at_ipp(lat_deg, lon_deg)?
-            .give_variance_m2?;
-        (variance_m2.is_finite() && variance_m2 >= 0.0).then_some(variance_m2)
+        self.degraded_variance_at_ipp(lat_deg, lon_deg, 0.0)
     }
 
-    /// [`Self::variance_at_ipp`] with `eps_iono_m` added to the GIVE sigma of every grid
-    /// point first. `None` where the variance without it is refused.
+    /// [`Self::variance_at_ipp`] with `eps_iono_m` added to the GIVE sigma of every
+    /// selected point first.
     pub(crate) fn degraded_variance_at_ipp(
         &self,
         lat_deg: f64,
         lon_deg: f64,
         eps_iono_m: f64,
     ) -> Option<f64> {
-        let variance_m2 = self.variance_at_ipp(lat_deg, lon_deg)?;
-        if eps_iono_m == 0.0 {
-            return Some(variance_m2);
-        }
-        let mut degraded = self.clone();
-        for point in &mut degraded.igps {
-            point.give_variance_m2 = point.give_variance_m2.map(|variance_m2| {
-                let sigma_m = variance_m2.sqrt() + eps_iono_m;
-                sigma_m * sigma_m
-            });
-        }
-        degraded.variance_at_ipp(lat_deg, lon_deg)
-    }
-
-    fn delay_variance_at_ipp(&self, lat_deg: f64, lon_deg: f64) -> Option<IgpInterpolation> {
-        let mut lats: Vec<f64> = self.igps.iter().map(|p| p.lat_deg).collect();
-        lats.sort_by(f64_total_cmp);
-        lats.dedup_by(|a, b| (*a - *b).abs() < SBAS_IGP_COORD_EPS_DEG);
-        let mut lons: Vec<f64> = self.igps.iter().map(|p| normalize_lon(p.lon_deg)).collect();
-        lons.sort_by(f64_total_cmp);
-        lons.dedup_by(|a, b| (*a - *b).abs() < SBAS_IGP_COORD_EPS_DEG);
-        let (lat0, lat1) = bracket_pair(&lats, lat_deg)?;
-        let (lon0, lon1) = bracket_pair(&lons, lon_deg)?;
-        if (lat1 - lat0).abs() < f64::EPSILON || (lon1 - lon0).abs() < f64::EPSILON {
+        if !(-90.0..=90.0).contains(&lat_deg) || !lon_deg.is_finite() {
             return None;
         }
-
-        let corners = [
-            self.find_igp(lat0, lon0),
-            self.find_igp(lat0, lon1),
-            self.find_igp(lat1, lon0),
-            self.find_igp(lat1, lon1),
-        ];
-        let active: Vec<SbasIgp> = corners.into_iter().flatten().collect();
-        match active.len() {
-            4 => {
-                let q = (lat_deg - lat0) / (lat1 - lat0);
-                let p = (lon_deg - lon0) / (lon1 - lon0);
-                let e00 = active_point(&active, lat0, lon0)?.vertical_delay_m;
-                let e01 = active_point(&active, lat0, lon1)?.vertical_delay_m;
-                let e10 = active_point(&active, lat1, lon0)?.vertical_delay_m;
-                let e11 = active_point(&active, lat1, lon1)?.vertical_delay_m;
-                let vertical_delay_m = (1.0 - p) * (1.0 - q) * e00
-                    + p * (1.0 - q) * e01
-                    + (1.0 - p) * q * e10
-                    + p * q * e11;
-                let give_variance_m2 = bilinear_give_variance_m2(&active, lat0, lat1, lon0, lon1)
-                    .map(|(v00, v01, v10, v11)| {
-                        (1.0 - p) * (1.0 - q) * v00
-                            + p * (1.0 - q) * v01
-                            + (1.0 - p) * q * v10
-                            + p * q * v11
-                    });
-                Some(IgpInterpolation {
-                    vertical_delay_m,
-                    give_variance_m2,
-                })
+        let mut selected = grid_points::select(
+            lat_deg,
+            grid_lon(lon_deg),
+            |point| self.masks_point(point),
+            self.uses_polar_band(lat_deg < 0.0),
+        )?;
+        let mut variances_m2 = [0.0; 4];
+        for (corner, variance_m2) in variances_m2.iter_mut().enumerate() {
+            let Some(point) = selected.points[corner] else {
+                continue;
+            };
+            if let Some(entry) = self
+                .igps
+                .iter()
+                .find(|p| is_at(p.lat_deg, p.lon_deg, point))
+            {
+                let give_variance_m2 = entry
+                    .give_variance_m2
+                    .filter(|value| value.is_finite() && *value >= 0.0)?;
+                *variance_m2 = if eps_iono_m == 0.0 {
+                    give_variance_m2
+                } else {
+                    let sigma_m = give_variance_m2.sqrt() + eps_iono_m;
+                    sigma_m * sigma_m
+                };
+            } else {
+                let entry = self
+                    .unavailable
+                    .iter()
+                    .find(|p| is_at(p.lat_deg, p.lon_deg, point))?;
+                if entry.reason != SbasIgpUnavailableReason::NotMonitored {
+                    return None;
+                }
+                selected = selected.without(corner)?;
             }
-            3 => Some(IgpInterpolation {
-                vertical_delay_m: plane_interpolate(&active, lat_deg, lon_deg)?,
-                give_variance_m2: plane_interpolate_give_variance(&active, lat_deg, lon_deg),
-            }),
-            _ => None,
+        }
+        let variance_m2 = selected
+            .weights
+            .iter()
+            .zip(variances_m2)
+            .fold(0.0, |sum, (weight, variance_m2)| sum + weight * variance_m2);
+        variance_m2.is_finite().then_some(variance_m2)
+    }
+
+    /// Whether the latest mask of a band holds `point`.
+    fn masks_point(&self, point: GridPoint) -> bool {
+        if self.band_masks.is_empty() {
+            self.igps.iter().any(|p| is_at(p.lat_deg, p.lon_deg, point))
+        } else {
+            self.band_masks
+                .values()
+                .any(|points| points.binary_search(&point).is_ok())
         }
     }
 
-    fn find_igp(&self, lat_deg: f64, lon_deg: f64) -> Option<SbasIgp> {
-        self.igps
-            .iter()
-            .find(|p| {
-                (p.lat_deg - lat_deg).abs() < SBAS_IGP_COORD_EPS_DEG
-                    && (normalize_lon(p.lon_deg) - lon_deg).abs() < SBAS_IGP_COORD_EPS_DEG
-            })
-            .cloned()
+    /// Whether band 10 (`south`) or band 9 is used: its latest mask holds a point, or, for
+    /// a grid built by [`Self::new`], a point is listed that only this band has.
+    fn uses_polar_band(&self, south: bool) -> bool {
+        if !self.band_masks.is_empty() {
+            let band = if south { 10 } else { 9 };
+            return self
+                .band_masks
+                .get(&band)
+                .is_some_and(|points| !points.is_empty());
+        }
+        let (sign, first) = if south { (-1, 40) } else { (1, 0) };
+        self.igps.iter().any(|p| {
+            let on_row =
+                |row: i32| (p.lat_deg - f64::from(sign * row)).abs() < SBAS_IGP_COORD_EPS_DEG;
+            let shared = |quarter: i32| {
+                is_at(
+                    p.lat_deg,
+                    p.lon_deg,
+                    (sign * 85, grid_points::wrapped(first + 90 * quarter)),
+                )
+            };
+            on_row(60) || on_row(70) || (on_row(85) && !(0..4).any(shared))
+        })
     }
+}
+
+/// Whether a listed point is `point`, whole turns of longitude apart or not.
+fn is_at(lat_deg: f64, lon_deg: f64, point: GridPoint) -> bool {
+    let (lat, lon) = point;
+    if (lat_deg - f64::from(lat)).abs() >= SBAS_IGP_COORD_EPS_DEG {
+        return false;
+    }
+    let apart = (grid_lon(lon_deg) - f64::from(lon)).abs();
+    apart < SBAS_IGP_COORD_EPS_DEG || 360.0 - apart < SBAS_IGP_COORD_EPS_DEG
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1667,6 +1725,17 @@ fn ingest_igp_mask(partition: &mut GeoPartition, mask: &SbasIgpMask) {
         .apply_band_mask(mask.band_number, &active_igp_positions(mask));
 }
 
+/// The points at `positions` of a band's mask, sorted.
+fn mask_points(band: u8, positions: &[usize]) -> Vec<GridPoint> {
+    let mut points: Vec<GridPoint> = positions
+        .iter()
+        .filter_map(|&position| igp_location(band, position))
+        .map(|(lat_deg, lon_deg)| (lat_deg as i32, lon_deg as i32))
+        .collect();
+    points.sort_unstable();
+    points
+}
+
 /// The mask positions an IGP mask sets, in increasing order.
 fn active_igp_positions(mask: &SbasIgpMask) -> Vec<usize> {
     mask.mask
@@ -1692,7 +1761,14 @@ fn ingest_iono(partition: &mut GeoPartition, delays: &SbasIonoDelays, epoch_j200
         .iono_grid
         .take()
         .map(|timed| timed.value)
-        .unwrap_or_default();
+        .unwrap_or_else(|| SbasIonoGrid {
+            band_masks: partition
+                .igp_masks
+                .iter()
+                .map(|(&band, mask)| (band, mask_points(band, &active_igp_positions(mask))))
+                .collect(),
+            ..SbasIonoGrid::default()
+        });
     for (slot, entry) in delays.entries.iter().enumerate() {
         let index = start + slot;
         let Some(&position) = active_positions.get(index) else {
@@ -2505,84 +2581,6 @@ fn igp_location(band_number: u8, position: usize) -> Option<(f64, f64)> {
         return Some((f64::from(segment.fixed_deg), f64::from(lon)));
     }
     None
-}
-
-fn bracket_pair(values: &[f64], value: f64) -> Option<(f64, f64)> {
-    if values.len() < 2 {
-        return None;
-    }
-    values.windows(2).find_map(|pair| {
-        let lo = pair[0];
-        let hi = pair[1];
-        (value >= lo && value <= hi).then_some((lo, hi))
-    })
-}
-
-fn active_point(points: &[SbasIgp], lat_deg: f64, lon_deg: f64) -> Option<&SbasIgp> {
-    points.iter().find(|p| {
-        (p.lat_deg - lat_deg).abs() < SBAS_IGP_COORD_EPS_DEG
-            && (normalize_lon(p.lon_deg) - lon_deg).abs() < SBAS_IGP_COORD_EPS_DEG
-    })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct IgpInterpolation {
-    vertical_delay_m: f64,
-    give_variance_m2: Option<f64>,
-}
-
-fn bilinear_give_variance_m2(
-    points: &[SbasIgp],
-    lat0: f64,
-    lat1: f64,
-    lon0: f64,
-    lon1: f64,
-) -> Option<(f64, f64, f64, f64)> {
-    let v00 = active_point(points, lat0, lon0)?.give_variance_m2?;
-    let v01 = active_point(points, lat0, lon1)?.give_variance_m2?;
-    let v10 = active_point(points, lat1, lon0)?.give_variance_m2?;
-    let v11 = active_point(points, lat1, lon1)?.give_variance_m2?;
-    Some((v00, v01, v10, v11))
-}
-
-fn plane_interpolate(points: &[SbasIgp], lat_deg: f64, lon_deg: f64) -> Option<f64> {
-    plane_interpolate_value(points, lat_deg, lon_deg, |point| {
-        Some(point.vertical_delay_m)
-    })
-}
-
-fn plane_interpolate_give_variance(points: &[SbasIgp], lat_deg: f64, lon_deg: f64) -> Option<f64> {
-    let variance_m2 =
-        plane_interpolate_value(points, lat_deg, lon_deg, |point| point.give_variance_m2)?;
-    (variance_m2.is_finite() && variance_m2 >= 0.0).then_some(variance_m2)
-}
-
-fn plane_interpolate_value(
-    points: &[SbasIgp],
-    lat_deg: f64,
-    lon_deg: f64,
-    value: impl Fn(&SbasIgp) -> Option<f64>,
-) -> Option<f64> {
-    let [p0, p1, p2] = points else {
-        return None;
-    };
-    let x0 = p0.lon_deg;
-    let y0 = p0.lat_deg;
-    let z0 = value(p0)?;
-    let x1 = p1.lon_deg;
-    let y1 = p1.lat_deg;
-    let z1 = value(p1)?;
-    let x2 = p2.lon_deg;
-    let y2 = p2.lat_deg;
-    let z2 = value(p2)?;
-    let det = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1);
-    if det.abs() < 1.0e-12 {
-        return None;
-    }
-    let a = (z0 * (y1 - y2) + z1 * (y2 - y0) + z2 * (y0 - y1)) / det;
-    let b = (x0 * (z1 - z2) + x1 * (z2 - z0) + x2 * (z0 - z1)) / det;
-    let c = (x0 * (y1 * z2 - y2 * z1) + x1 * (y2 * z0 - y0 * z2) + x2 * (y0 * z1 - y1 * z0)) / det;
-    Some(a * lon_deg + b * lat_deg + c)
 }
 
 fn normalize_lon(lon_deg: f64) -> f64 {

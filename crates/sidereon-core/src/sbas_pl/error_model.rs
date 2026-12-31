@@ -80,6 +80,29 @@ impl SbasErrorModel {
     /// variance, stale corrections, or invalid degradation inputs return
     /// [`SbasPlError::InvalidErrorModel`].
     ///
+    /// The ionospheric sigma is that of
+    /// [`SbasIonoGrid::variance_at_ipp`](crate::sbas::SbasIonoGrid::variance_at_ipp) with
+    /// `eps_iono_m` added to the GIVE sigma of each selected grid point, times the
+    /// obliquity factor. Its grid points are selected from the IGP mask, so a satellite is
+    /// refused where one of them is "do not use" or has no delay so far. They can differ
+    /// from the points of
+    /// [`SbasIonoGrid::slant_delay_m`](crate::sbas::SbasIonoGrid::slant_delay_m), which
+    /// follow RTKLIB `searchigp`:
+    ///
+    /// - Between 55 and 75 degrees of latitude RTKLIB takes cells of 10 by 10 degrees, from
+    ///   55 to 65 and 65 to 75 degrees. Here a cell of 5 by 5 degrees (up to 60 degrees) or
+    ///   5 by 10 comes first where the mask has one.
+    /// - Up to 55 degrees RTKLIB takes cells of 5 by 5 degrees only. Here a cell of 10 by 10
+    ///   follows where the mask has no smaller one.
+    /// - Between 75 and 85 degrees RTKLIB takes points at 85 degrees that are 90 degrees
+    ///   apart, here 30 where band 9 or 10 is used. Beyond 85 degrees it gives no delay.
+    /// - RTKLIB skips an unusable point whatever the reason and interpolates over the other
+    ///   three. Here that is so only for one that is not monitored, up to 75 degrees.
+    ///
+    /// The sigma belongs to a delay formed from the points selected here. Where they differ
+    /// from those of `slant_delay_m`, a protection level from this model does not cover a
+    /// solution corrected with `slant_delay_m`, as single-point positioning corrects it.
+    ///
     /// The ionospheric sigma of a GLONASS satellite is multiplied by the square of
     /// the ratio of its L1 carrier to that of GPS. The store does not hold the
     /// frequency channel, so the highest channel, +6 at 1605.375 MHz, is taken for
