@@ -1,6 +1,7 @@
 //! DO-229 SBAS range-error model.
 
 use crate::araim::{AraimError, AraimRow, ProtectionModel};
+use crate::constants::F_L1_HZ;
 use crate::dop::ecef_to_enu_rotation;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::ionex::pierce_point;
@@ -12,6 +13,9 @@ use super::{ProtectionGeometry, SbasPlError};
 
 /// SBAS ionospheric shell height used by DO-229, in kilometers.
 pub const SBAS_IONOSPHERE_SHELL_HEIGHT_KM: f64 = SBAS_SHELL_HEIGHT_KM;
+
+/// Highest GLONASS L1 carrier, of channel +6: 1605.375 MHz.
+const GLONASS_HIGHEST_L1_HZ: f64 = 1_605_375_000.0;
 
 /// One satellite's DO-229 one-sigma range-error budget.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,6 +79,11 @@ impl SbasErrorModel {
     /// Missing fast corrections, a latest UDREI of 14 or 15, missing GIVE
     /// variance, stale corrections, or invalid degradation inputs return
     /// [`SbasPlError::InvalidErrorModel`].
+    ///
+    /// The ionospheric sigma of a GLONASS satellite is multiplied by the square of
+    /// the ratio of its L1 carrier to that of GPS. The store does not hold the
+    /// frequency channel, so the highest channel, +6 at 1605.375 MHz, is taken for
+    /// every GLONASS satellite: a factor of 1.0384, an upper bound for the others.
     pub fn from_store(
         store: &SbasCorrectionStore,
         geo: GnssSatelliteId,
@@ -99,9 +108,13 @@ impl SbasErrorModel {
             let (ipp_lat_deg, ipp_lon_deg, mapping) =
                 pierce_point_for_row(geometry, row).ok_or(SbasPlError::InvalidErrorModel)?;
             let uive_variance_m2 = iono_grid
-                .variance_at_ipp(ipp_lat_deg, ipp_lon_deg)
+                .degraded_variance_at_ipp(ipp_lat_deg, ipp_lon_deg, degradation.eps_iono_m)
                 .ok_or(SbasPlError::InvalidErrorModel)?;
-            let sigma_uire_m = mapping * uive_variance_m2.sqrt() + degradation.eps_iono_m;
+            let mut sigma_uire_m = mapping * uive_variance_m2.sqrt();
+            if row.id.system == GnssSystem::Glonass {
+                let ratio = GLONASS_HIGHEST_L1_HZ / F_L1_HZ;
+                sigma_uire_m *= ratio * ratio;
+            }
             let sigma_air_m = airborne
                 .sigma_air_m(row.elevation_rad)
                 .ok_or(SbasPlError::InvalidErrorModel)?;
@@ -179,10 +192,21 @@ impl Default for AirborneModel {
     }
 }
 
-/// Supplied DO-229 degradation terms not yet decoded from MT10, MT27, or MT28.
+/// DO-229 degradation terms, which the caller supplies.
+///
+/// They follow from the broadcast factors and the age of the corrections: `eps_fc_m`
+/// from message type 7 (degradation factor and system latency), the other `eps` terms
+/// from message type 10 (`eps_rrc_m` together with the degradation factor and time-out
+/// interval of type 7), `delta_udre` from type 27 or 28, and `rss_udre` from type 10.
+/// [`SbasErrorModel::from_store`] does not derive them from the store.
+///
+/// The names are those of DO-229: `delta_udre` is its factor of the UDRE sigma, and
+/// `rss_udre` its flag `RSS_UDRE`. The fast and long-term sigma is
+/// `delta_udre * sigma_udre + eps_fc_m + eps_rrc_m + eps_ltc_m + eps_er_m` with
+/// `rss_udre` false, and the root sum square of the same five terms with it true.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DegradationParams {
-    /// Variance multiplier applied to the UDRE variance table.
+    /// Factor of the UDRE sigma from MT27 or MT28, 1 without either message.
     pub delta_udre: f64,
     /// Fast-correction degradation term, meters.
     pub eps_fc_m: f64,
@@ -192,14 +216,22 @@ pub struct DegradationParams {
     pub eps_ltc_m: f64,
     /// En-route degradation term, meters.
     pub eps_er_m: f64,
-    /// Ionospheric degradation term added to UIRE, meters.
+    /// Ionospheric degradation term, meters. It is added to the GIVE sigma of each grid
+    /// point before the interpolation and the obliquity factor, as DO-229 does with
+    /// `RSS_iono` 0; with `RSS_iono` 1 the result is an upper bound.
     pub eps_iono_m: f64,
-    /// True when UDRE degradation terms are combined by root-sum-square.
+    /// True when the UDRE sigma and its degradation terms are combined by root sum
+    /// square, false when they are added.
     pub rss_udre: bool,
 }
 
 impl DegradationParams {
-    /// No extra degradation and no UDRE inflation.
+    /// Degradation applied, with every term zero and `delta_udre` 1. Also the default.
+    ///
+    /// This is not the case of a receiver that applies the corrections without the
+    /// degradation parameters. For that one ICAO Annex 10 (Volume I, Appendix B,
+    /// 3.5.5.6.2) adds 8 m to the UDRE sigma: set `eps_fc_m` to 8 and leave `rss_udre`
+    /// false.
     pub const fn none() -> Self {
         Self {
             delta_udre: 1.0,
@@ -229,30 +261,55 @@ impl Default for DegradationParams {
     }
 }
 
-/// Compute fast and long-term residual sigma from a UDREI and degradation terms.
+/// Compute fast and long-term residual sigma from a UDREI and degradation terms, as
+/// [`DegradationParams`] says.
 pub fn sigma_flt_m_for_udrei(udrei: u8, degradation: &DegradationParams) -> Option<f64> {
     if !degradation.is_valid() {
         return None;
     }
     let udre_variance_m2 = udre_variance_m2_for_udrei(udrei)?;
-    let base_variance_m2 = degradation.delta_udre * udre_variance_m2;
-    let eps_variance_m2 = if degradation.rss_udre {
-        degradation.eps_fc_m * degradation.eps_fc_m
-            + degradation.eps_rrc_m * degradation.eps_rrc_m
-            + degradation.eps_ltc_m * degradation.eps_ltc_m
-            + degradation.eps_er_m * degradation.eps_er_m
+    let sigma_udre_m = degradation.delta_udre * udre_variance_m2.sqrt();
+    let sigma_flt_m = if degradation.rss_udre {
+        root_sum_square([
+            sigma_udre_m,
+            degradation.eps_fc_m,
+            degradation.eps_rrc_m,
+            degradation.eps_ltc_m,
+            degradation.eps_er_m,
+        ])
     } else {
-        let eps_m = degradation.eps_fc_m
-            + degradation.eps_rrc_m
-            + degradation.eps_ltc_m
-            + degradation.eps_er_m;
-        eps_m * eps_m
+        sigma_udre_m
+            + (degradation.eps_fc_m
+                + degradation.eps_rrc_m
+                + degradation.eps_ltc_m
+                + degradation.eps_er_m)
     };
-    let variance_m2 = base_variance_m2 + eps_variance_m2;
-    (variance_m2.is_finite() && variance_m2 >= 0.0).then_some(variance_m2.sqrt())
+    sigma_flt_m.is_finite().then_some(sigma_flt_m)
+}
+
+/// Root sum square of non-negative terms, summed in their order. Where the square of the
+/// largest term is near the ends of the range of binary64, the terms are scaled by a power
+/// of two first.
+fn root_sum_square(terms: [f64; 5]) -> f64 {
+    let largest = terms.into_iter().fold(0.0, f64::max);
+    let scale = if largest > 1.0e150 {
+        f64::from_bits((1023 - 600) << 52)
+    } else if largest < 1.0e-140 {
+        f64::from_bits((1023 + 600) << 52)
+    } else {
+        1.0
+    };
+    let sum = terms.iter().fold(0.0, |sum, term| {
+        let scaled = term * scale;
+        sum + scaled * scaled
+    });
+    sum.sqrt() / scale
 }
 
 /// DO-229 tropospheric residual sigma at an elevation angle, meters.
+///
+/// The mapping function is stated for elevations of 5 degrees and more. A lower elevation
+/// is not refused, but its sigma is outside the range of the model.
 pub fn sigma_tropo_m(elevation_rad: f64) -> Option<f64> {
     if !elevation_rad.is_finite() {
         return None;
