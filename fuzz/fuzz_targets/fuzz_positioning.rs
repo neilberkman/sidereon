@@ -3,17 +3,20 @@
 mod compute_common;
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use arbitrary::Arbitrary;
 use compute_common::*;
 use libfuzzer_sys::fuzz_target;
 use sidereon_core::{
+    astro::time::RtklibEpoch,
+    ephemeris::BroadcastEphemeris,
     estimation::recipe::SolverRecipe,
-    geometry::line_of_sight_from_az_el_deg,
+    geometry::{azimuth_elevation_rtklib, dop_rtklib, line_of_sight_from_az_el_deg},
     observables::{ObservableEphemerisSource, ObservableState, ObservablesError},
     positioning::{
         self, Corrections, EphemerisSource, KlobucharCoeffs, LineOfSight, Observation,
-        RobustConfig, SolveInputs, SurfaceMet,
+        RobustConfig, RtklibFaultExclusion, RtklibSppOptions, SolveInputs, SurfaceMet,
     },
     ppp_corrections::CivilDateTime,
     precise_positioning::raim::{
@@ -26,6 +29,7 @@ use sidereon_core::{
         RaimGeometryRow, RangeCorrections, ReceiverVelocityState, TroposphereOptions,
         VelocityConfig, VelocityObservation as PppVelocityObservation, VelocityRobustConfig,
     },
+    rinex::observations::{ObservationFile, SignalPolicy},
     velocity::{self, VelocityObservable, VelocityObservation, VelocitySolveOptions},
     GnssSatelliteId, GnssSystem, Wgs84Geodetic,
 };
@@ -186,7 +190,7 @@ fn ppp_state(input: &Input, epoch: &FloatEpoch) -> FloatState {
         ztd_m: input.scalars[13],
         tropo_gradient_north_m: 0.0,
         tropo_gradient_east_m: 0.0,
-                residual_ionosphere_m: BTreeMap::new(),
+        residual_ionosphere_m: BTreeMap::new(),
     }
 }
 
@@ -248,6 +252,141 @@ fn finite_square(dim: usize, value: f64) -> Vec<Vec<f64>> {
     m
 }
 
+fn broadcast_epoch() -> &'static (BroadcastEphemeris, SolveInputs) {
+    static EPOCH: OnceLock<(BroadcastEphemeris, SolveInputs)> = OnceLock::new();
+    EPOCH.get_or_init(|| {
+        let nav = BroadcastEphemeris::from_nav(include_str!(
+            "../../crates/sidereon-core/tests/fixtures/nav/ESBC00DNK_R_20201770000_01D_MN.rnx"
+        )).expect("ESBC navigation");
+        let obs = ObservationFile::parse(include_str!(
+            "../../crates/sidereon-core/tests/fixtures/obs/ESBC00DNK_R_20201770000_01D_30S_MO_120epoch.rnx"
+        )).expect("ESBC observations");
+        let policy = SignalPolicy {
+            codes: [
+                (GnssSystem::Gps, vec!["C1C".to_owned()]),
+                (GnssSystem::Glonass, vec!["C1C".to_owned()]),
+                (GnssSystem::Galileo, vec!["C1C".to_owned()]),
+                (GnssSystem::BeiDou, vec!["C2I".to_owned()]),
+            ].into(),
+        };
+        let options = positioning::RinexSppOptions::new(policy)
+            .with_initial_guess([3.5e6, 5.0e5, 5.3e6, 0.0]);
+        let inputs = positioning::spp_inputs_from_rinex_obs(&obs, &nav, &options)
+            .expect("ESBC epoch inputs").remove(0).inputs;
+        (nav, inputs)
+    })
+}
+
+fn check_rtklib_positioning(input: &Input, raw: &SolveInputs, receiver: [f64; 3]) {
+    let angles = input.positions.map(|sat| {
+        let [az, el] = azimuth_elevation_rtklib(receiver, sat);
+        if az.is_finite() {
+            assert!((0.0..=std::f64::consts::TAU).contains(&az));
+        }
+        if el.is_finite() {
+            assert!(el.abs() <= std::f64::consts::FRAC_PI_2);
+        }
+        [az, el]
+    });
+    let regular_angles = input.positions.map(|[_, y, z]| {
+        let sat = [26.0e6, y % 2.0e7, z % 2.0e7];
+        let angles = azimuth_elevation_rtklib([6_378_137.0, 0.0, 0.0], sat);
+        if sat.iter().all(|x| x.is_finite()) {
+            assert!((0.0..=std::f64::consts::TAU).contains(&angles[0]));
+            assert!((0.0..=std::f64::consts::FRAC_PI_2).contains(&angles[1]));
+        }
+        angles
+    });
+    let raw_angles: [[f64; 2]; 8] =
+        core::array::from_fn(|i| [input.scalars[i], input.scalars[i + 8]]);
+    for angles in [angles, raw_angles, regular_angles] {
+        let dop = dop_rtklib(&angles, input.scalars[0]);
+        assert!([dop.gdop, dop.pdop, dop.hdop, dop.vdop, dop.tdop]
+            .into_iter()
+            .all(|x| x.is_finite() && x >= 0.0));
+        assert!(dop.system_tdops.is_empty());
+    }
+    let insufficient = dop_rtklib(&regular_angles[..3], 0.0);
+    assert!([
+        insufficient.gdop,
+        insufficient.pdop,
+        insufficient.hdop,
+        insufficient.vdop,
+        insufficient.tdop
+    ]
+    .into_iter()
+    .all(|x| x.to_bits() == 0));
+
+    let (nav, nominal) = broadcast_epoch();
+    let mut inputs = if input.bits[4] & 1 == 0 {
+        nominal.clone()
+    } else {
+        raw.clone()
+    };
+    if input.bits[4] & 2 != 0 {
+        for (obs, value) in inputs.observations.iter_mut().zip(&input.values) {
+            obs.pseudorange_m = *value;
+        }
+    }
+    if input.bits[4] & 4 != 0 {
+        inputs.initial_guess = raw.initial_guess;
+    }
+    let whole = nominal.t_rx_j2000_s.floor();
+    let nominal_epoch = RtklibEpoch::new(whole as i64, nominal.t_rx_j2000_s - whole).unwrap();
+    let epoch = if input.bits[4] & 8 == 0 {
+        nominal_epoch.checked_add_seconds(input.scalars[2])
+    } else {
+        RtklibEpoch::new(input.scalars[2] as i64, input.scalars[3])
+    };
+    let mut options = RtklibSppOptions::default();
+    options.fault_exclusion = match input.bits[3] % 3 {
+        0 => RtklibFaultExclusion::Off,
+        1 => RtklibFaultExclusion::OnFailure,
+        _ => RtklibFaultExclusion::Always,
+    };
+    if input.bits[4] & 16 != 0 {
+        options.elevation_mask_rad = input.scalars[4];
+    }
+    if let Some(epoch) = epoch {
+        if let Ok(solution) = positioning::solve_rtklib(nav, &inputs, epoch, options) {
+            assert_all_finite(
+                "solve_rtklib",
+                solution
+                    .position_m
+                    .into_iter()
+                    .chain(solution.inter_system_clock_s)
+                    .chain([
+                        solution.gps_clock_s,
+                        solution.chi_square,
+                        solution.dop.gdop,
+                        solution.dop.pdop,
+                        solution.dop.hdop,
+                        solution.dop.vdop,
+                        solution.dop.tdop,
+                    ])
+                    .chain(solution.residuals_m.iter().copied()),
+            );
+            assert!((1..=10).contains(&solution.iterations));
+            assert!(solution.chi_square >= 0.0 && (0.0..=30.0).contains(&solution.dop.gdop));
+            assert_eq!(solution.used_satellites.len(), solution.residuals_m.len());
+            assert_eq!(solution.used_satellites.len(), solution.variances_m2.len());
+            assert!(solution
+                .variances_m2
+                .iter()
+                .all(|x| x.is_finite() && *x > 0.0));
+            let mut ordered = inputs
+                .observations
+                .iter()
+                .take(96)
+                .map(|obs| obs.satellite_id);
+            for id in solution.used_satellites {
+                assert!(ordered.any(|candidate| candidate == id));
+                assert_ne!(Some(id), solution.excluded);
+            }
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some(input) = fuzz_input::<Input>(data) else {
         return;
@@ -306,6 +445,7 @@ fuzz_target!(|data: &[u8]| {
             positioning::TroposphereModel::SaastamoinenNiell
         },
     };
+    check_rtklib_positioning(&input, &solve_inputs, receiver);
     assert_ok_finite_or_err(
         "positioning::solve",
         positioning::solve(&source, &solve_inputs, input.bits[6] & 1 == 1),
@@ -334,11 +474,7 @@ fuzz_target!(|data: &[u8]| {
         );
         assert_ok_finite_or_err(
             "positioning::line_of_sight_from_az_el_deg",
-            line_of_sight_from_az_el_deg(
-                input.scalars[0],
-                input.scalars[1],
-                geodetic,
-            ),
+            line_of_sight_from_az_el_deg(input.scalars[0], input.scalars[1], geodetic),
         );
     }
 
@@ -582,11 +718,7 @@ fuzz_target!(|data: &[u8]| {
     velocity_config.robust = Some(velocity_robust);
     assert_ok_finite_or_err(
         "precise_positioning::solve_velocity",
-        precise_positioning::solve_velocity(
-            &ppp_velocity_obs,
-            receiver,
-            velocity_config,
-        ),
+        precise_positioning::solve_velocity(&ppp_velocity_obs, receiver, velocity_config),
     );
 
     let velocity_obs: Vec<VelocityObservation> = (0..bounded_usize(input.bits[1], 0, MAX_OBS))

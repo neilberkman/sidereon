@@ -39,6 +39,15 @@ fuzz_target!(|data: &[u8]| {
         .expect("a parsed field builds at any truncation it stores");
     for epoch in [-1.0e9, 0.0, 7.5e8] {
         for position in [[7000.0, 100.0, -50.0], [0.0, 0.0, 6500.0], [1.0, 0.0, 0.0]] {
+            if let Ok((potential, acceleration)) =
+                gravity.body_fixed_perturbation_at_si(position.map(|x| x * 1000.0), epoch)
+            {
+                assert!(potential.is_finite());
+                assert!(
+                    acceleration.iter().all(|x| x.is_finite()),
+                    "{acceleration:?}"
+                );
+            }
             // Evaluation returns a typed error or finite values, never NaN.
             if let Ok(a) = gravity.body_fixed_acceleration_at_km_s2(position, epoch) {
                 assert!(a.iter().all(|x| x.is_finite()), "{a:?}");

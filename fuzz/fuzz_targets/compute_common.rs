@@ -55,6 +55,53 @@ pub fn assert_all_finite(api: &str, values: impl IntoIterator<Item = f64>) {
     }
 }
 
+pub fn assert_rotation(api: &str, axes: [[f64; 3]; 3], bound: f64) {
+    let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    for (i, &axis) in axes.iter().enumerate() {
+        for (j, &other) in axes.iter().enumerate() {
+            let expected = if i == j { 1.0 } else { 0.0 };
+            assert!(
+                (dot(axis, other) - expected).abs() <= bound,
+                "{api}: {axes:?}"
+            );
+        }
+    }
+    let [x, y, z] = axes;
+    let cross = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    assert!(
+        (dot(cross, z) - 1.0).abs() <= 2.0 * bound,
+        "{api}: {axes:?}"
+    );
+}
+
+/// Check that a rotation keeps the length of a vector.
+///
+/// The lengths are compared in units of the largest input component, so that even
+/// lengths above `f64::MAX` fit. `subnormal_units` bounds the error of the length
+/// from subnormal results, in units of their spacing, in addition to the relative
+/// roundoff. The fourteen operations per component in Orekit's `Rotation.applyTo`
+/// can round subnormal results by half a unit each; the factor of two within the
+/// formula yields up to 13.5 units per component and 24 for the length.
+pub fn assert_rotation_length(api: &str, before: [f64; 3], after: [f64; 3], subnormal_units: f64) {
+    assert_all_finite(api, after);
+    let scale = before.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if scale == 0.0 {
+        assert!(after.iter().all(|&x| x == 0.0), "{api}: {after:?}");
+        return;
+    }
+    let length = |v: [f64; 3]| v.iter().map(|&x| (x / scale).powi(2)).sum::<f64>().sqrt();
+    let (before, after) = (length(before), length(after));
+    let floor = subnormal_units * f64::from_bits(1) / scale;
+    assert!(
+        (after - before).abs() <= 1.0e-12 * before + floor,
+        "{api}: length {before:e} -> {after:e} in units of {scale:e}"
+    );
+}
+
 pub fn cap_vec<T>(mut values: Vec<T>, max: usize) -> Vec<T> {
     values.truncate(max);
     values

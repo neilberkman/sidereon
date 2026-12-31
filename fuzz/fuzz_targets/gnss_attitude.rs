@@ -1,11 +1,16 @@
 #![no_main]
 
+mod compute_common;
+
 use arbitrary::Arbitrary;
+use compute_common::assert_rotation;
+use core::f64::consts::{FRAC_PI_2, PI};
 use libfuzzer_sys::fuzz_target;
 use sidereon_core::astro::attitude::gnss::{
     dyb_axes, gnss_attitude, gnss_attitude_with_turn_timing, nominal_yaw, AttitudeSample,
-    BeidouOrbitClass, CosineTurnParameters, CosineTurnStartAngle, GnssAttitudeEvaluation,
-    GnssAttitudeLaw, GnssBlock, OrekitGnssAttitudeProvider, TurnTiming,
+    AttitudeTrajectory, BeidouOrbitClass, CosineTurnParameters, CosineTurnStartAngle,
+    GnssAttitudeError, GnssAttitudeEvaluation, GnssAttitudeLaw, GnssBlock,
+    OrekitGnssAttitudeProvider, TurnTiming,
 };
 use sidereon_core::GnssSystem;
 
@@ -23,6 +28,49 @@ struct Input {
     sun: [f64; 3],
     sun_rate: [f64; 3],
     t_s: f64,
+    offsets_s: [i16; 3],
+}
+
+struct CircularTrajectory {
+    sun: [f64; 3],
+}
+
+impl AttitudeTrajectory for CircularTrajectory {
+    fn sample(&self, t: f64) -> Option<AttitudeSample> {
+        let (s, c) = (t * 1.46e-4).sin_cos();
+        Some(AttitudeSample {
+            position_m: [26.56e6 * c, 26.56e6 * s, 0.0],
+            velocity_m_s: [-3877.76 * s, 3877.76 * c, 0.0],
+            sun_position_m: self.sun,
+        })
+    }
+
+    fn derivatives(&self, t: f64) -> Option<([f64; 3], [f64; 3])> {
+        let position = self.sample(t)?.position_m;
+        Some((position.map(|x| -1.46e-4_f64.powi(2) * x), [0.0; 3]))
+    }
+}
+
+fn check_eval(eval: GnssAttitudeEvaluation) {
+    assert!((-PI..=PI).contains(&eval.yaw_rad), "{eval:?}");
+    assert!(
+        (-FRAC_PI_2..=FRAC_PI_2).contains(&eval.beta_rad),
+        "{eval:?}"
+    );
+    if let Some(nominal) = eval.nominal_yaw_rad {
+        assert!((-PI..=PI).contains(&nominal), "{eval:?}");
+    }
+    if let Some(angle) = eval.orbit_angle_rad {
+        assert!(angle > -PI && angle <= PI, "{eval:?}");
+    }
+    assert_rotation(
+        "GNSS body axes",
+        [eval.body_x, eval.body_y, eval.body_z],
+        1.0e-12,
+    );
+    if let Some(dyb) = eval.dyb {
+        assert_rotation("GNSS Sun-fixed axes", [dyb.d, dyb.y, dyb.b], 1.0e-12);
+    }
 }
 
 // Block parsing, nominal yaw, DYB axes and every attitude law over an arbitrary
@@ -45,15 +93,23 @@ fuzz_target!(|input: Input| {
     let parsed = GnssBlock::from_constellation_block_type(system, &input.block_type, orbit);
 
     if let Ok(nominal) = nominal_yaw(input.position, input.velocity, input.sun) {
-        assert!(nominal.yaw_rad.is_finite() && nominal.beta_rad.is_finite());
-        for axis in [nominal.body_x, nominal.body_y, nominal.body_z] {
-            assert!(axis.iter().all(|x| x.is_finite()), "{nominal:?}");
-        }
+        assert!((-PI..=PI).contains(&nominal.yaw_rad), "{nominal:?}");
+        assert!(
+            (-FRAC_PI_2..=FRAC_PI_2).contains(&nominal.beta_rad),
+            "{nominal:?}"
+        );
+        assert_rotation(
+            "nominal yaw axes",
+            [nominal.body_x, nominal.body_y, nominal.body_z],
+            1.0e-12,
+        );
     }
-    if let Ok(dyb) = dyb_axes(input.position, input.sun) {
-        for axis in [dyb.d, dyb.y, dyb.b] {
-            assert!(axis.iter().all(|x| x.is_finite()), "{dyb:?}");
-        }
+    match dyb_axes(input.position, input.sun) {
+        Ok(dyb) => assert_rotation("Sun-fixed axes", [dyb.d, dyb.y, dyb.b], 1.0e-12),
+        Err(GnssAttitudeError::ZeroLength { .. }) => assert!(
+            input.position == [0.0; 3] || input.sun == [0.0; 3] || input.position == input.sun
+        ),
+        Err(_) => {}
     }
 
     let [a, b, c, d] = input.parameters;
@@ -116,39 +172,69 @@ fuzz_target!(|input: Input| {
             attitude.orbit_angle_rad,
         ];
         assert!(scalars.iter().all(|x| x.is_finite()), "{attitude:?}");
-        for axis in [attitude.body_x, attitude.body_y, attitude.body_z] {
-            assert!(axis.iter().all(|x| x.is_finite()), "{attitude:?}");
-        }
+        assert_rotation(
+            "GNSS body axes",
+            [attitude.body_x, attitude.body_y, attitude.body_z],
+            1.0e-12,
+        );
         if let Some(dyb) = attitude.dyb {
-            for axis in [dyb.d, dyb.y, dyb.b] {
-                assert!(axis.iter().all(|x| x.is_finite()), "{attitude:?}");
-            }
+            assert_rotation("GNSS Sun-fixed axes", [dyb.d, dyb.y, dyb.b], 1.0e-12);
         }
     }
-    let check_eval = |eval: GnssAttitudeEvaluation| {
-        assert!(eval.yaw_rad.is_finite() && eval.beta_rad.is_finite(), "{eval:?}");
-        if let Some(nominal) = eval.nominal_yaw_rad {
-            assert!(nominal.is_finite(), "{eval:?}");
-        }
-        if let Some(orbit_angle) = eval.orbit_angle_rad {
-            assert!(orbit_angle.is_finite(), "{eval:?}");
-        }
-        for axis in [eval.body_x, eval.body_y, eval.body_z] {
-            assert!(axis.iter().all(|x| x.is_finite()), "{eval:?}");
-        }
-        if let Some(dyb) = eval.dyb {
-            for axis in [dyb.d, dyb.y, dyb.b] {
-                assert!(axis.iter().all(|x| x.is_finite()), "{eval:?}");
-            }
-        }
-    };
     for timing in [TurnTiming::Geometric, TurnTiming::OrekitSingleEpoch] {
         if let Ok(eval) = gnss_attitude_with_turn_timing(&law, &trajectory, input.t_s, timing) {
             check_eval(eval);
+            let sample = trajectory(input.t_s).expect("the trajectory has every epoch");
+            assert_eq!(
+                eval.dyb,
+                dyb_axes(sample.position_m, sample.sun_position_m).ok()
+            );
         }
     }
     let mut provider = OrekitGnssAttitudeProvider::new(law);
-    if let Ok(eval) = provider.attitude(&trajectory, input.t_s) {
-        check_eval(eval);
+    for t in std::iter::once(input.t_s).chain(input.offsets_s.map(|dt| input.t_s + f64::from(dt))) {
+        if let Ok(eval) = provider.attitude(&trajectory, t) {
+            check_eval(eval);
+        }
+    }
+    let circular = CircularTrajectory {
+        sun: [
+            1.5e11,
+            0.0,
+            1.0e8 * (1.0 + f64::from(input.offsets_s[0]) / 65_536.0),
+        ],
+    };
+    let circular_law = match input.law % 8 {
+        0 => GnssAttitudeLaw::for_block(GnssBlock::GpsIIF, None).expect("GPS IIF law"),
+        1 => GnssAttitudeLaw::for_block(GnssBlock::GpsIIA, Some(1 + input.prn.unwrap_or(0) % 32))
+            .expect("GPS IIA law"),
+        2 => GnssAttitudeLaw::for_block(GnssBlock::GpsIIR, None).expect("GPS IIR law"),
+        3 => GnssAttitudeLaw::for_block(GnssBlock::GlonassM, None).expect("GLONASS-M law"),
+        4 => GnssAttitudeLaw::for_block(GnssBlock::GalileoIov, None).expect("Galileo IOV law"),
+        5 => GnssAttitudeLaw::GalileoIovYawRate {
+            yaw_rate_rad_s: 0.003_5,
+        },
+        6 => GnssAttitudeLaw::for_block(GnssBlock::Beidou2Meo, None).expect("BeiDou-2 MEO law"),
+        _ => GnssAttitudeLaw::OrbitNormal,
+    };
+    let mut provider = OrekitGnssAttitudeProvider::new(circular_law);
+    for t in [
+        0.0,
+        1800.0,
+        f64::from(input.offsets_s[0]),
+        f64::NAN,
+        f64::from(input.offsets_s[1]),
+        f64::from(input.offsets_s[2]),
+        0.0,
+    ] {
+        let result = provider.attitude(&circular, t);
+        if t.is_nan() {
+            assert!(matches!(
+                result,
+                Err(GnssAttitudeError::NonFinite { field: "t_s" })
+            ));
+        } else if let Ok(eval) = result {
+            check_eval(eval);
+        }
     }
 });

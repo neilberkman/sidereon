@@ -6,10 +6,11 @@ use arbitrary::Arbitrary;
 use compute_common::*;
 use libfuzzer_sys::fuzz_target;
 use sidereon_core::astro::propagator::analytic::{
-    brouwer_lyddane_mean_elements, brouwer_lyddane_osculating_elements,
-    eckstein_hechler_mean_elements, eckstein_hechler_osculating_elements,
-    BrouwerLyddanePropagator, CircularElements, EcksteinHechlerPropagator, KeplerianElements,
-    MeanConversionOptions, ZonalHarmonics,
+    brouwer_lyddane_mean_elements, brouwer_lyddane_mean_elements_with_orekit_terms,
+    brouwer_lyddane_osculating_elements, brouwer_lyddane_osculating_elements_with_orekit_terms,
+    eckstein_hechler_mean_elements, eckstein_hechler_osculating_elements, BrouwerLyddanePropagator,
+    CircularElements, EcksteinHechlerPropagator, KeplerianElements, MeanConversionOptions,
+    ZonalHarmonics,
 };
 use sidereon_core::astro::CartesianState;
 
@@ -90,10 +91,7 @@ fuzz_target!(|data: &[u8]| {
     let g = gravity(&input);
     let state = CartesianState::new(input.epoch_s, input.pos, input.vel);
     // Small iteration limits keep each input fast; the error paths are the same.
-    let options = MeanConversionOptions::new(
-        input.tolerance,
-        u32::from(input.max_iterations % 16),
-    );
+    let options = MeanConversionOptions::new(input.tolerance, u32::from(input.max_iterations % 16));
     let c = input.circular;
     let circular = CircularElements {
         a_km: c[0],
@@ -119,6 +117,13 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(mean) = brouwer_lyddane_mean_elements(&state, &g, options) {
         assert_all_finite("bl_mean", keplerian_values(&mean.elements));
         assert_inclination("bl_mean", mean.elements.i_rad);
+    }
+    if let Ok(mean) = brouwer_lyddane_mean_elements_with_orekit_terms(&state, &g, options) {
+        assert_all_finite("bl_orekit_mean", keplerian_values(&mean.elements));
+    }
+    if let Ok(osc) = brouwer_lyddane_osculating_elements_with_orekit_terms(&keplerian, &g) {
+        assert_all_finite("bl_orekit_osculating", keplerian_values(&osc));
+        assert!(osc.a_km > 0.0 && (0.0..1.0).contains(&osc.e));
     }
     if let Ok(osc) = eckstein_hechler_osculating_elements(&circular, &g) {
         assert_all_finite("eh_osc", circular_values(&osc));
@@ -170,5 +175,30 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         let _ = prop.ephemeris(&input.targets);
+    }
+    let orekit = [
+        BrouwerLyddanePropagator::new_with_orekit_terms(&state, &g, input.m2, options),
+        BrouwerLyddanePropagator::from_mean_elements_with_orekit_terms(
+            input.epoch_s,
+            keplerian,
+            &g,
+            input.m2,
+        ),
+    ];
+    for prop in orekit.into_iter().flatten() {
+        assert_all_finite(
+            "bl_orekit_mean_elements",
+            keplerian_values(&prop.mean_elements()),
+        );
+        for epoch in input.targets {
+            if let Ok(state) = prop.propagate(epoch) {
+                assert_all_finite("bl_orekit_propagate", state_values(&state));
+                assert_eq!(state.epoch_tdb_seconds.to_bits(), epoch.to_bits());
+            }
+            if let Ok(elements) = prop.osculating_elements(epoch) {
+                assert_all_finite("bl_orekit_osculating_elements", keplerian_values(&elements));
+                assert!(elements.a_km > 0.0 && (0.0..1.0).contains(&elements.e));
+            }
+        }
     }
 });

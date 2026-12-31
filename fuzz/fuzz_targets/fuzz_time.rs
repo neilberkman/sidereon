@@ -6,7 +6,8 @@ use arbitrary::Arbitrary;
 use compute_common::*;
 use libfuzzer_sys::fuzz_target;
 use sidereon_core::astro::time::{
-    eop, scales, Duration, GnssWeekTow, Instant, JulianDateSplit, Time, TimeScales, ValidityMode,
+    eop, scales, Duration, GnssWeekTow, Instant, JulianDateSplit, RtklibEpoch, Time, TimeScales,
+    ValidityMode,
 };
 
 #[derive(Debug, Arbitrary)]
@@ -30,6 +31,52 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let scale = time_scale(input.scale);
+    let constructor = RtklibEpoch::new(input.nanos as i64, input.seconds[0]);
+    assert_eq!(
+        constructor.is_some(),
+        (0.0..1.0).contains(&input.seconds[0])
+    );
+    if let Some(epoch) = constructor {
+        assert_eq!(epoch.parts().0, input.nanos as i64);
+        assert_eq!(epoch.parts().1.to_bits(), input.seconds[0].to_bits());
+    }
+    for epoch in [
+        constructor,
+        RtklibEpoch::from_civil(
+            input.year,
+            input.month,
+            input.day,
+            input.hour,
+            input.minute,
+            input.seconds[4],
+        ),
+        RtklibEpoch::from_civil(
+            2000 + input.year % 100,
+            1,
+            1,
+            12,
+            0,
+            f64::from(input.week % 60),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert!((0.0..1.0).contains(&epoch.parts().1));
+        assert_eq!(epoch.seconds_since(epoch), 0.0);
+        let shifted = epoch.checked_add_seconds(input.seconds[1]);
+        if let Some(shifted) = shifted {
+            assert!(input.seconds[1].is_finite());
+            assert!((0.0..=1.0).contains(&shifted.parts().1));
+            let elapsed = shifted.seconds_since(epoch);
+            assert!(elapsed.is_finite());
+            assert!(if input.seconds[1].is_sign_negative() {
+                elapsed <= 0.0
+            } else {
+                elapsed >= 0.0
+            });
+        }
+    }
     assert_ok_or_err("Time::new", Time::new(input.seconds[0]));
     if let Ok(time) = Time::new(input.seconds[0]) {
         assert_success("Time::new::tdb", time.tdb());
@@ -97,7 +144,10 @@ fuzz_target!(|data: &[u8]| {
         assert!(leap.is_finite(), "ok-nonfinite scales::find_leap_seconds");
     } else {
         // Documented contract: non-finite input returns NaN.
-        assert!(leap.is_nan(), "non-nan for non-finite scales::find_leap_seconds");
+        assert!(
+            leap.is_nan(),
+            "non-nan for non-finite scales::find_leap_seconds"
+        );
     }
     let table = scales::leap_second_table();
     let _ = (table.first_mjd, table.last_mjd, table.entries);

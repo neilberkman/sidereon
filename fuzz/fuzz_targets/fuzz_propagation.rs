@@ -7,11 +7,13 @@ use compute_common::*;
 use libfuzzer_sys::fuzz_target;
 use sidereon_core::astro::{
     covariance::Covariance6,
+    error::PropagationError,
     forces::TwoBodyGravity,
-    integrators::{Integrator, DP54, RK4},
+    integrators::{DormandPrince853, Integrator, DP54, RK4},
+    math::least_squares::{NetlibNumerics, SolveOptions},
     propagator::{
         api::{IntegratorOptions, PropagationContext},
-        ForceModelKind, IntegratorKind, OrbitalDynamics, StatePropagator,
+        ForceModelKind, IntegrationMethod, IntegratorKind, OrbitalDynamics, StatePropagator,
     },
     sgp4::{ElementSet, JulianDate, MinutesSinceEpoch, OpsMode, Satellite},
     CartesianState,
@@ -47,6 +49,13 @@ fn integrator_options(input: &Input) -> IntegratorOptions {
     opts.initial_step = bounded_positive_or_raw(input.opts[4], 1.0, 120.0);
     opts.max_steps = bounded_usize(input.opt_bits[0], 1, 32) as u32;
     opts.dense_output = input.opt_bits[1] & 1 == 1;
+    opts.method = match (input.opt_bits[4] >> 1) % 5 {
+        0 => Some(IntegrationMethod::Automatic),
+        1 => Some(IntegrationMethod::RungeKutta4),
+        2 => Some(IntegrationMethod::DormandPrince54),
+        3 => Some(IntegrationMethod::DormandPrince853),
+        _ => None,
+    };
     opts
 }
 
@@ -131,6 +140,30 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let opts = integrator_options(&input);
+    let dp853 = DormandPrince853::new(opts.min_step, opts.max_step, opts.max_steps as usize);
+    let times = [
+        input.epoch_s,
+        input.epoch_s.midpoint(input.t_end),
+        input.t_end,
+    ];
+    if let Ok(states) = dp853.integrate(
+        input.epoch_s,
+        &input.pos,
+        &times,
+        &[opts.abs_tol; 3],
+        &[opts.rel_tol; 3],
+        |_, _, out| {
+            out.copy_from_slice(&input.vel);
+            Ok(())
+        },
+    ) {
+        assert_eq!(states.len(), times.len());
+        assert_eq!(states[0].as_slice(), input.pos);
+        for state in &states {
+            assert_eq!(state.len(), 3);
+            assert_all_finite("DormandPrince853::integrate", state.iter().copied());
+        }
+    }
     let state = CartesianState::new(input.epoch_s, input.pos, input.vel);
     let force_model = if input.opt_bits[3] & 1 == 0 {
         ForceModelKind::TwoBody {
@@ -149,10 +182,13 @@ fuzz_target!(|data: &[u8]| {
         IntegratorKind::Dp54
     };
     // Some inputs keep a field that the method refuses.
-    let propagator_options = match integrator {
+    let propagator_options = match (opts.method, integrator) {
         _ if input.opt_bits[1] & 6 == 6 => opts,
-        IntegratorKind::Rk4 => rk4_options(opts),
-        IntegratorKind::Dp54 => dp853_options(opts),
+        (Some(IntegrationMethod::RungeKutta4), _)
+        | (None | Some(IntegrationMethod::Automatic), IntegratorKind::Rk4) => rk4_options(opts),
+        (Some(IntegrationMethod::DormandPrince853), _)
+        | (Some(IntegrationMethod::Automatic), IntegratorKind::Dp54) => dp853_options(opts),
+        _ => opts,
     };
     let propagator = StatePropagator {
         initial: state,
@@ -162,10 +198,18 @@ fuzz_target!(|data: &[u8]| {
         drag: None,
         space_weather: None,
     };
-    assert_ok_finite_or_err(
-        "StatePropagator::propagate_to",
-        propagator.propagate_to(input.t_end),
-    );
+    if let Ok(result) = propagator.propagate_to(input.t_end) {
+        let forward = input.t_end >= input.epoch_s;
+        assert!(result.points.windows(2).all(|pair| {
+            let [from, to] = [pair[0].epoch_tdb_seconds, pair[1].epoch_tdb_seconds];
+            if forward {
+                from <= to
+            } else {
+                from >= to
+            }
+        }));
+        assert_success("StatePropagator::propagate_to", result);
+    }
     assert_ok_finite_or_err(
         "StatePropagator::state_transition_matrix_for_span",
         propagator.state_transition_matrix_for_span(bounded_abs_or_raw(input.t_end, 60.0)),
@@ -187,14 +231,22 @@ fuzz_target!(|data: &[u8]| {
         force_model: &force,
     };
     let ctx = PropagationContext::default();
-    assert_ok_finite_or_err(
-        "RK4::propagate",
-        RK4.propagate(state, input.t_end, &dynamics, &ctx, &rk4_options(opts)),
-    );
-    assert_ok_finite_or_err(
-        "DP54::propagate",
-        DP54.propagate(state, input.t_end, &dynamics, &ctx, &opts),
-    );
+    for (method, result) in [
+        (
+            IntegrationMethod::RungeKutta4,
+            RK4.propagate(state, input.t_end, &dynamics, &ctx, &rk4_options(opts)),
+        ),
+        (
+            IntegrationMethod::DormandPrince54,
+            DP54.propagate(state, input.t_end, &dynamics, &ctx, &opts),
+        ),
+    ] {
+        if ![None, Some(IntegrationMethod::Automatic), Some(method)].contains(&opts.method) {
+            assert!(matches!(result, Err(PropagationError::InvalidInput(_))));
+        } else {
+            assert_ok_finite_or_err("Integrator::propagate", result);
+        }
+    }
 
     // A deep-space resonant orbit integrates in 720-minute steps from epoch,
     // so SGP4's cost grows with |t|; the unbudgeted calls take times within
@@ -239,6 +291,81 @@ fuzz_target!(|data: &[u8]| {
 
     let reduced = reduced_elements(&input);
     let scale = time_scale(input.scale);
+    assert_ok_finite_or_err(
+        "position_velocity_gcrs_at_offset",
+        orbit::position_velocity_gcrs_at_offset(&reduced, input.t_end, scale),
+    );
+    let raw_samples: Vec<_> = input
+        .samples_sec
+        .iter()
+        .copied()
+        .zip(input.samples_xyz.iter().copied())
+        .take(8)
+        .collect();
+    let mut seed = Elements {
+        epoch: CalendarEpoch {
+            year: 2026,
+            month: 5,
+            day: 13,
+            hour: 0,
+            minute: 0,
+            second: 0.0,
+        },
+        a_m: 26.56e6,
+        i_rad: 0.9,
+        e: 0.0,
+        h: 0.0,
+        k: 0.0,
+        mean_motion_rad_s: 1.46e-4,
+        raan_rad: 0.7,
+        raan_rate_rad_s: -8.0e-9,
+        raan_rate_j2_rad_s: -8.0e-9,
+        arg_lat_rad: 0.4,
+        arg_perigee_rad: 0.0,
+        model: reduced.model,
+    };
+    let nominal_samples: Vec<_> = (0..6)
+        .map(|i| {
+            let elapsed = 1200.0 * f64::from(i);
+            let (mut position, _) = orbit::position_velocity_gcrs_at_offset(&seed, elapsed, scale)
+                .expect("secular orbit state");
+            position[0] += f64::from(input.opt_bits[i as usize % 5]) * 0.01;
+            (elapsed, position)
+        })
+        .collect();
+    seed.arg_lat_rad += 1.0e-7;
+    let mut scales = [1.0e4, 1.0, 1.0, 1.0e-5, 0.1, 0.1, 1.0, 1.0e-4];
+    let count = if seed.model == Model::CircularSecular {
+        scales[4] = scales[6];
+        scales[5] = scales[7];
+        6
+    } else {
+        8
+    };
+    let mut solve_options = SolveOptions::default();
+    solve_options.max_nfev = 8;
+    if input.opt_bits[2] & 2 != 0 {
+        scales[usize::from(input.opt_bits[1]) % count] = input.opts[0];
+    }
+    for (samples, initial) in [
+        (raw_samples.as_slice(), &reduced),
+        (nominal_samples.as_slice(), &seed),
+    ] {
+        if let Ok(fit) = orbit::fit_gcrs_trust_region(
+            samples,
+            initial,
+            scale,
+            &scales[..count],
+            &solve_options,
+            &NetlibNumerics,
+        ) {
+            assert!(fit.elements.a_m > 0.0 && (0.0..1.0).contains(&fit.elements.e));
+            assert!((0.0..=std::f64::consts::PI).contains(&fit.elements.i_rad));
+            assert_eq!(fit.stats.n_samples, samples.len());
+            assert!(fit.stats.rms_m >= 0.0 && fit.stats.max_m >= 0.0);
+            assert_success("fit_gcrs_trust_region", fit);
+        }
+    }
     let frame = if input.frame & 1 == 0 {
         Frame::Gcrs
     } else {
