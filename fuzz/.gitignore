@@ -158,6 +158,11 @@
 !/corpus/time_formats/valid-utc-leap-second.txt
 !/corpus/time_formats/valid-year0-subatto.txt
 
+!/corpus/fuzz_integrity/
+/corpus/fuzz_integrity/*
+!/corpus/fuzz_integrity/regression-add-model-sigma-overflow
+!/corpus/fuzz_integrity/regression-reliability-noncentrality-overflow
+
 !/corpus/fuzz_tides/
 /corpus/fuzz_tides/*
 !/corpus/fuzz_tides/regression-component-sum-overflow

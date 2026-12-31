@@ -1515,3 +1515,30 @@ fn fault_modes_are_listed_as_long_as_there_is_memory() {
     // More modes than any machine can address.
     assert_eq!(list(140, 70).unwrap_err(), AraimError::NumericalFailure);
 }
+
+#[test]
+fn add_v3_0_refuses_values_outside_the_input_range_of_araim() {
+    let model = |ura, ure, bias, prior| {
+        SatelliteIsmModel::add_v3_0(GnssSystem::Gps, 0.7, ura, ure, bias, prior)
+    };
+    let largest = model(1.0e30, 1.0e30, 1.0e30, 1.0e-5).expect("largest range errors");
+    assert_eq!(largest.effective_sigma_int_m, Some(1.0e30));
+    assert!(model(0.0, 0.0, 0.0, 0.0).is_ok());
+    for (ura, ure, bias, prior) in [
+        (1.0e200, 0.5, 0.75, 1.0e-5),
+        (1.0, 1.0e200, 0.75, 1.0e-5),
+        (f64::NAN, 0.5, 0.75, 1.0e-5),
+        (-1.0, 0.5, 0.75, 1.0e-5),
+        (1.0, 0.5, f64::INFINITY, 1.0e-5),
+        (1.0, 0.5, f64::NAN, 1.0e-5),
+        (1.0, 0.5, -1.0, 1.0e-5),
+        (1.0, 0.5, 0.75, 1.5),
+        (1.0, 0.5, 0.75, 1.0e-150),
+    ] {
+        assert_eq!(
+            model(ura, ure, bias, prior),
+            Err(AraimError::InvalidIsm),
+            "{ura} {ure} {bias} {prior}"
+        );
+    }
+}

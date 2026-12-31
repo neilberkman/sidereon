@@ -67,6 +67,10 @@ impl SatelliteIsmModel {
     /// because the ADD specifies no interpolation rule.
     /// ADD v3.1 changes the airborne-noise coefficients; this constructor is
     /// intentionally pinned to v3.0 worked examples.
+    ///
+    /// SIS range errors outside `[0, 1e30]` m, and a bias or a probability outside
+    /// the input range of [`araim`](super::araim()), return
+    /// [`AraimError::InvalidIsm`].
     pub fn add_v3_0(
         system: GnssSystem,
         elevation_rad: f64,
@@ -75,6 +79,14 @@ impl SatelliteIsmModel {
         b_nom_m: f64,
         p_sat: f64,
     ) -> Result<Self, AraimError> {
+        if ![sigma_ura_m, sigma_ure_m]
+            .iter()
+            .all(|sigma_m| (0.0..=MAX_RANGE_SIGMA_M).contains(sigma_m))
+            || !validate_bias(b_nom_m)
+            || !validate_input_probability(p_sat, true)
+        {
+            return Err(AraimError::InvalidIsm);
+        }
         let local_variance_m2 = add_v3_0_local_variance_m2(system, elevation_rad)?;
         Ok(Self::new_with_effective_sigmas(
             sigma_ura_m,
