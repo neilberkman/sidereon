@@ -737,6 +737,28 @@ impl SbasIonoGrid {
         (variance_m2.is_finite() && variance_m2 >= 0.0).then_some(variance_m2)
     }
 
+    /// [`Self::variance_at_ipp`] with `eps_iono_m` added to the GIVE sigma of every grid
+    /// point first. `None` where the variance without it is refused.
+    pub(crate) fn degraded_variance_at_ipp(
+        &self,
+        lat_deg: f64,
+        lon_deg: f64,
+        eps_iono_m: f64,
+    ) -> Option<f64> {
+        let variance_m2 = self.variance_at_ipp(lat_deg, lon_deg)?;
+        if eps_iono_m == 0.0 {
+            return Some(variance_m2);
+        }
+        let mut degraded = self.clone();
+        for point in &mut degraded.igps {
+            point.give_variance_m2 = point.give_variance_m2.map(|variance_m2| {
+                let sigma_m = variance_m2.sqrt() + eps_iono_m;
+                sigma_m * sigma_m
+            });
+        }
+        degraded.variance_at_ipp(lat_deg, lon_deg)
+    }
+
     fn delay_variance_at_ipp(&self, lat_deg: f64, lon_deg: f64) -> Option<IgpInterpolation> {
         let mut lats: Vec<f64> = self.igps.iter().map(|p| p.lat_deg).collect();
         lats.sort_by(f64_total_cmp);

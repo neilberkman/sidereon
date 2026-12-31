@@ -796,3 +796,166 @@ fn assert_abs_diff(left: f64, right: f64, tol: f64) {
         (left - right).abs()
     );
 }
+
+/// The terms of DO-229: the factor multiplies the UDRE sigma, and the degradation terms
+/// are added to it with `rss_udre` false. UDREI 5 has a variance of 0.8315 m2. The
+/// expected values are the decimal sums.
+#[test]
+fn degradation_terms_are_added_to_the_scaled_udre_sigma() {
+    let sigma_udre = 0.8315_f64.sqrt();
+    let terms = DegradationParams {
+        delta_udre: 3.0,
+        eps_fc_m: 0.5,
+        eps_rrc_m: 0.25,
+        eps_ltc_m: 1.0,
+        eps_er_m: 2.0,
+        ..DegradationParams::none()
+    };
+    let sigma = |degradation| sigma_flt_m_for_udrei(5, &degradation).expect("sigma");
+    assert_abs_diff(sigma(terms), 3.0 * sigma_udre + 3.75, 1.0e-14);
+    let squared = DegradationParams {
+        rss_udre: true,
+        ..terms
+    };
+    let expected = (9.0 * 0.8315_f64 + 0.25 + 0.0625 + 1.0 + 4.0).sqrt();
+    assert_abs_diff(sigma(squared), expected, 1.0e-14);
+    // One term alone is added too: with a root sum square it gave 1.3533 m.
+    let one = DegradationParams {
+        eps_fc_m: 1.0,
+        ..DegradationParams::none()
+    };
+    assert_abs_diff(sigma(one), 1.911_866_218_257_919_6, 1.0e-14);
+    for value in [f64::MAX, f64::INFINITY, f64::NAN, -1.0] {
+        let out_of_range = DegradationParams {
+            eps_fc_m: value,
+            eps_er_m: value,
+            ..DegradationParams::none()
+        };
+        assert_eq!(sigma_flt_m_for_udrei(5, &out_of_range), None, "{value}");
+    }
+}
+
+/// The ionospheric term is added to the GIVE sigma of the grid points and then takes
+/// the obliquity factor. All points have GIVEI 3, so the interpolated sigma is theirs.
+#[test]
+fn the_ionospheric_term_takes_the_obliquity_factor() {
+    let geometry = geometry_from_az_el(&[(90.0, 60.0), (270.0, 60.0), (0.0, 30.0), (180.0, 30.0)]);
+    let (store, geo) = store_with_fast_corrections(1);
+    let build = |degradation: &DegradationParams| {
+        SbasErrorModel::from_store(
+            &store,
+            geo,
+            &geometry,
+            &AirborneModel::aad_a(),
+            2400.0 * SECONDS_PER_WEEK + 11.0 - GPS_EPOCH_TO_J2000_S,
+            degradation,
+        )
+        .expect("model")
+    };
+    let none = build(&DegradationParams::none());
+    let degraded = build(&DegradationParams {
+        eps_iono_m: 1.5,
+        ..DegradationParams::none()
+    });
+    let sigma_give = give_variance_m2_for_givei(3).expect("GIVE").sqrt();
+    for ((row, before), after) in geometry.rows.iter().zip(&none.rows).zip(&degraded.rows) {
+        let factor = sbas_obliquity_factor(row.elevation_rad).expect("factor");
+        assert_abs_diff(before.sigma_uire_m, factor * sigma_give, 1.0e-13);
+        assert_abs_diff(after.sigma_uire_m, factor * (sigma_give + 1.5), 1.0e-13);
+        assert_eq!(after.sigma_flt_m.to_bits(), before.sigma_flt_m.to_bits());
+    }
+}
+
+/// A root sum square within the range of binary64 is given where the squares are beyond
+/// it. The variance of UDREI 5 is 0.8315 m2, its root 0.911866218257919569... The other
+/// terms are too small to count.
+#[test]
+fn the_root_sum_square_keeps_its_range() {
+    let sigma = |delta_udre, eps_fc_m, eps_er_m| {
+        sigma_flt_m_for_udrei(
+            5,
+            &DegradationParams {
+                delta_udre,
+                eps_fc_m,
+                eps_er_m,
+                rss_udre: true,
+                ..DegradationParams::none()
+            },
+        )
+    };
+    for (delta_udre, eps_fc_m, eps_er_m, expected) in [
+        (1.0e200, 0.0, 0.0, 9.118_662_182_579_196e199),
+        (1.0e-170, 0.0, 0.0, 9.118_662_182_579_196e-171),
+        (1.0, 1.0e200, 0.0, 1.0e200),
+        (1.0, 3.0e200, 4.0e200, 5.0e200),
+        (1.0e-200, 3.0e-170, 4.0e-170, 5.0e-170),
+    ] {
+        let got = sigma(delta_udre, eps_fc_m, eps_er_m).expect("sigma");
+        assert!((got / expected - 1.0).abs() < 1.0e-15, "{got:e}");
+    }
+    assert_eq!(sigma(1.0, f64::MAX, f64::MAX), None);
+}
+
+/// A receiver without degradation parameters adds 8 m to the UDRE sigma.
+#[test]
+fn eight_meters_stand_for_missing_degradation_parameters() {
+    let sigma = sigma_flt_m_for_udrei(
+        5,
+        &DegradationParams {
+            eps_fc_m: 8.0,
+            ..DegradationParams::none()
+        },
+    );
+    assert_abs_diff(sigma.expect("sigma"), 8.911_866_218_257_92, 1.0e-14);
+}
+
+/// The GIVE sigma and the ionospheric term of a GLONASS satellite take the squared ratio
+/// of the carriers, (1605.375 / 1575.42)^2 for the highest channel.
+#[test]
+fn glonass_satellites_take_the_squared_carrier_ratio() {
+    let (mut store, geo) = store_with_fast_corrections(1);
+    let epoch = GnssWeekTow::new(TimeScale::Gpst, 2400, 11.0).expect("valid epoch");
+    let mut mask = [false; 210];
+    // G01 and R01.
+    mask[0] = true;
+    mask[37] = true;
+    for message in [
+        SbasMessage::PrnMask(SbasPrnMask {
+            preamble: 0x53,
+            iodp: 2,
+            mask,
+            reserved: SpareBits::new(),
+        }),
+        SbasMessage::FastCorrections(SbasFastCorrections {
+            preamble: 0x53,
+            message_type: 2,
+            iodf: 0,
+            iodp: 2,
+            prc: [0; 13],
+            udrei: [1; 13],
+            reserved: SpareBits::new(),
+        }),
+    ] {
+        store.ingest(&message, geo, epoch).expect("ingest");
+    }
+    let mut geometry = geometry_from_az_el(&[(90.0, 60.0), (90.0, 60.0)]);
+    geometry.rows[1].id = GnssSatelliteId::new(GnssSystem::Glonass, 1).expect("satellite");
+    geometry.rows[1].system = GnssSystem::Glonass;
+    for eps_iono_m in [0.0, 1.5] {
+        let model = SbasErrorModel::from_store(
+            &store,
+            geo,
+            &geometry,
+            &AirborneModel::aad_a(),
+            2400.0 * SECONDS_PER_WEEK + 12.0 - GPS_EPOCH_TO_J2000_S,
+            &DegradationParams {
+                eps_iono_m,
+                ..DegradationParams::none()
+            },
+        )
+        .expect("model");
+        let ratio = model.rows[1].sigma_uire_m / model.rows[0].sigma_uire_m;
+        assert_abs_diff(ratio, 1.038_389_485_780_159_2, 1.0e-15);
+        assert_eq!(model.rows[0].sigma_flt_m, model.rows[1].sigma_flt_m);
+    }
+}
