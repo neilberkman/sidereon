@@ -123,7 +123,7 @@ use crate::estimation::recipe::{
     EstimationRecipe, FrameRecipe, RangeRecipe, SagnacRecipe, SolverRecipe,
 };
 use crate::estimation::substrate::frames::{
-    az_el_from_ecef, geodetic_from_ecef, rtklib_range_and_los, AzEl, ReceiverFrameMemo,
+    az_el_from_ecef, geodetic_from_ecef, rtklib_range_and_los, ReceiverFrameMemo,
 };
 use crate::estimation::substrate::parameters::ParameterLayout;
 use crate::estimation::substrate::range::{geometric_range, rotate_transmit_satellite};
@@ -2352,6 +2352,7 @@ fn sat_model_checked_with_memos(
     // carrier. The variance is formed from it before both are carried to the
     // satellite's carrier.
     let mut klobuchar_reference = None;
+    let mut grid_variance_m2 = None;
     if env.corrections.ionosphere && !ionosphere_gated {
         // The GLONASS per-satellite carrier makes the Klobuchar delay scale by
         // `(f_L1 / f_k)^2`, exactly as RTKLIB-demo5 does.
@@ -2360,9 +2361,19 @@ fn sat_model_checked_with_memos(
                 nequick_g_slant_delay_m(env, &coeffs, frame, g.geodetic, sat_rot, freq_hz)
                     .ok_or(SatModelGap::Other)?
             }
-            SppIonosphere::SbasGrid(grid) => grid
-                .slant_delay_m(g.geodetic, g.el_rad, g.az_rad, freq_hz)
-                .ok_or(SatModelGap::Other)?,
+            SppIonosphere::SbasGrid(grid) => {
+                let (delay_m, variance_m2) = grid
+                    .slant_delay_and_variance(
+                        g.geodetic,
+                        g.el_rad,
+                        g.az_rad,
+                        freq_hz,
+                        env.t_rx_j2000_s,
+                    )
+                    .ok_or(SatModelGap::Other)?;
+                grid_variance_m2 = Some(variance_m2);
+                delay_m
+            }
             // RTKLIB `ionmodel`, or the BeiDou model for its set, at the receiver's
             // geodetic position and the radian look angles, at the GPS seconds of week
             // of the receive epoch, on the carrier the set is for, carried to the
@@ -2404,7 +2415,7 @@ fn sat_model_checked_with_memos(
         ionosphere,
         ionosphere_gated,
         klobuchar_reference.unwrap_or((iono_m, freq_hz)),
-        &g,
+        grid_variance_m2,
         freq_hz,
     )
     .ok_or(SatModelGap::Other)?;
@@ -2464,11 +2475,11 @@ fn sat_model_checked_with_memos(
 ///   horizon);
 /// - the NeQuick-G correction: the square of [`BROADCAST_IONOSPHERE_ERROR_FACTOR`]
 ///   times its delay `iono_m` on the carrier, `0` where it gives none;
-/// - the correction applied from an augmentation grid: the grid's slant variance
+/// - the correction applied from an augmentation grid: `grid_variance_m2`, its slant variance
 ///   ([`SbasIonoGrid::slant_variance_m2`], by the grid's
 ///   [`crate::sbas::SbasIonoVarianceModel`]),
-///   returning `None` where the grid yields no valid variance so the satellite is
-///   rejected as [`RejectionReason::SbasIonoUncovered`];
+///   which the caller forms with the delay; where the grid yields no valid one, the
+///   satellite is rejected as [`RejectionReason::SbasIonoUncovered`];
 /// - no correction, on a single-frequency code: [`UNCORRECTED_IONOSPHERE_ERROR_M`]
 ///   squared, scaled from L1 to the carrier by `(f_L1 / f)⁴`;
 /// - no correction, on the ionosphere-free code: `0`, as `ionocorr` gives for
@@ -2478,7 +2489,7 @@ fn ionosphere_variance_m2(
     ionosphere: SppIonosphere<'_>,
     gated: bool,
     (iono_m, reference_hz): (f64, f64),
-    geometry: &AzEl,
+    grid_variance_m2: Option<f64>,
     freq_hz: f64,
 ) -> Option<f64> {
     if env.corrections.ionosphere {
@@ -2490,13 +2501,7 @@ fn ionosphere_variance_m2(
                 let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
                 Some(std_m * std_m)
             }
-            SppIonosphere::SbasGrid(grid) => grid.slant_variance_m2(
-                geometry.geodetic,
-                geometry.el_rad,
-                geometry.az_rad,
-                freq_hz,
-                env.t_rx_j2000_s,
-            ),
+            SppIonosphere::SbasGrid(_) => grid_variance_m2,
             _ => {
                 let std_m = iono_m * BROADCAST_IONOSPHERE_ERROR_FACTOR;
                 let ratio = reference_hz / freq_hz;

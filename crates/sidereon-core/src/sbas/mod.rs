@@ -9,6 +9,7 @@
 /// in [`SbasLog`], and invalid recognized records return errors.
 pub mod format;
 mod grid_points;
+mod point_index;
 
 /// Decode and encode SBAS body and CRC-framed wire blocks.
 ///

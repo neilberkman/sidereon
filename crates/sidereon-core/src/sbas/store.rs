@@ -14,6 +14,7 @@ use super::message::{
     SbasGeoNav, SbasIgpMask, SbasIntegrity, SbasIonoDelays, SbasLongTermHalf, SbasLongTermRecord,
     SbasMessage, SbasMixedCorrections,
 };
+use super::point_index::{Place, PointIndex};
 
 const FAST_PRC_SCALE_M: f64 = 0.125;
 const IONO_DELAY_SCALE_M: f64 = 0.125;
@@ -183,7 +184,7 @@ pub enum SbasIonoVarianceModel {
     Do229,
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 /// IGP records from the ionospheric delay messages of each band's IGP mask.
 ///
 /// Ingestion replaces an existing coordinate match or appends a new point, so
@@ -216,6 +217,11 @@ pub struct SbasIonoGrid {
     /// The points of each band's latest mask, sorted. Empty for a grid built by
     /// [`SbasIonoGrid::new`], whose listed points are its mask.
     band_masks: BTreeMap<u8, Vec<GridPoint>>,
+    /// The place of each point in `igps` or `unavailable`.
+    index: PointIndex,
+    /// For a grid built by [`SbasIonoGrid::new`], whether a point is listed that only band
+    /// 9 has, and whether one that only band 10 has.
+    lists_polar_band: [bool; 2],
     /// Number of band entries written so far, which orders them by arrival.
     entries_written: u64,
     /// IODI of the latest ionospheric delay message the grid took entries from.
@@ -224,6 +230,22 @@ pub struct SbasIonoGrid {
     pub iodi: u8,
     /// Variance model applied by [`SbasIonoGrid::slant_variance_m2`].
     variance_model: SbasIonoVarianceModel,
+}
+
+/// The lists and settings of the grid, without the index and the flags that follow from
+/// them.
+impl core::fmt::Debug for SbasIonoGrid {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SbasIonoGrid")
+            .field("igps", &self.igps)
+            .field("unavailable", &self.unavailable)
+            .field("band_entries", &self.band_entries)
+            .field("band_masks", &self.band_masks)
+            .field("entries_written", &self.entries_written)
+            .field("iodi", &self.iodi)
+            .field("variance_model", &self.variance_model)
+            .finish()
+    }
 }
 
 /// One band's latest entry at one index among its masked points, RTKLIB's
@@ -290,13 +312,19 @@ impl SbasIonoGrid {
     /// with no unavailable points. For the interpolation the records are the
     /// points of the IGP mask. A grid made from the [`Self::igps`] of another one does not
     /// know that grid's points that are not monitored or "do not use", so it can give a
-    /// delay and a variance where the other gives none.
+    /// delay and a variance where the other gives none. Of several records for one point
+    /// the first is taken.
     pub fn new(igps: Vec<SbasIgp>, iodi: u8) -> Self {
+        let index = PointIndex::of_usable(igps.iter().map(|p| grid_point(p.lat_deg, p.lon_deg)));
+        let lists_polar_band =
+            [false, true].map(|south| igps.iter().any(|p| only_in_polar_band(p, south)));
         Self {
             igps,
             unavailable: Vec::new(),
             band_entries: Vec::new(),
             band_masks: BTreeMap::new(),
+            index,
+            lists_polar_band,
             entries_written: 0,
             iodi,
             variance_model: SbasIonoVarianceModel::default(),
@@ -373,11 +401,27 @@ impl SbasIonoGrid {
         if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
             return None;
         }
+        self.stencil(receiver, elevation_rad, azimuth_rad)?
+            .delay_m(frequency_hz)
+    }
+
+    /// [`Self::slant_delay_m`] and [`Self::slant_variance_m2`], `None` where either is
+    /// `None`. The grid points are selected once.
+    pub(crate) fn slant_delay_and_variance(
+        &self,
+        receiver: Wgs84Geodetic,
+        elevation_rad: f64,
+        azimuth_rad: f64,
+        frequency_hz: f64,
+        t_j2000_s: f64,
+    ) -> Option<(f64, f64)> {
+        if !frequency_hz.is_finite() || frequency_hz <= 0.0 || !t_j2000_s.is_finite() {
+            return None;
+        }
         let stencil = self.stencil(receiver, elevation_rad, azimuth_rad)?;
-        finite_result(
-            || slant_delay::<f64>(&stencil, frequency_hz),
-            || slant_delay::<Wide>(&stencil, frequency_hz),
-        )
+        let delay_m = stencil.delay_m(frequency_hz)?;
+        let variance_m2 = stencil.variance_m2(frequency_hz, t_j2000_s, self.variance_model)?;
+        Some((delay_m, variance_m2))
     }
 
     /// Variance (m²) of [`Self::slant_delay_m`] at a receiver look direction at
@@ -433,24 +477,11 @@ impl SbasIonoGrid {
         t_j2000_s: f64,
         model: SbasIonoVarianceModel,
     ) -> Option<f64> {
-        if !t_j2000_s.is_finite() {
+        if !t_j2000_s.is_finite() || !frequency_hz.is_finite() || frequency_hz <= 0.0 {
             return None;
         }
-        match model {
-            SbasIonoVarianceModel::RtklibAgeScaled => {
-                if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
-                    return None;
-                }
-                let stencil = self.stencil(receiver, elevation_rad, azimuth_rad)?;
-                finite_result(
-                    || rtklib_slant_variance::<f64>(&stencil, frequency_hz, t_j2000_s),
-                    || rtklib_slant_variance::<Wide>(&stencil, frequency_hz, t_j2000_s),
-                )
-            }
-            SbasIonoVarianceModel::Do229 => {
-                self.slant_variance_do229_m2(receiver, elevation_rad, azimuth_rad, frequency_hz)
-            }
-        }
+        self.stencil(receiver, elevation_rad, azimuth_rad)?
+            .variance_m2(frequency_hz, t_j2000_s, model)
     }
 
     /// RTCA DO-229D Appendix A §A.4.4.10.2 slant ionospheric delay variance (m²):
@@ -470,18 +501,8 @@ impl SbasIonoGrid {
         if !frequency_hz.is_finite() || frequency_hz <= 0.0 {
             return None;
         }
-        let stencil = self.stencil(receiver, elevation_rad, azimuth_rad)?;
-        for point in stencil.points.iter().flatten() {
-            let give_variance_m2 = point.give_variance_m2?;
-            if !give_variance_m2.is_finite() || give_variance_m2 < 0.0 {
-                return None;
-            }
-        }
-        finite_result(
-            || do229_slant_variance::<f64>(&stencil, frequency_hz),
-            || do229_slant_variance::<Wide>(&stencil, frequency_hz),
-        )
-        .filter(|&variance_m2| variance_m2 >= 0.0)
+        self.stencil(receiver, elevation_rad, azimuth_rad)?
+            .do229_variance_m2(frequency_hz)
     }
 
     /// The grid points, their weights and the obliquity factor for a receiver look
@@ -548,30 +569,31 @@ impl SbasIonoGrid {
     /// replaces the point in [`Self::igps`] or is appended there, an unusable one
     /// is appended to [`Self::unavailable_igps`], and `None` lists it in neither.
     fn list_point(&mut self, lat_deg: f64, lon_deg: f64, entry: Option<&SbasBandEntry>) {
-        let same_point = |point_lat_deg: f64, point_lon_deg: f64| {
-            (point_lat_deg - lat_deg).abs() < SBAS_IGP_COORD_EPS_DEG
-                && (normalize_lon(point_lon_deg) - normalize_lon(lon_deg)).abs()
-                    < SBAS_IGP_COORD_EPS_DEG
+        let Some(point) = grid_point(lat_deg, lon_deg) else {
+            return;
         };
-        self.unavailable
-            .retain(|p| !same_point(p.lat_deg, p.lon_deg));
+        let place = self.index.get(point);
+        if let (Some(Place::Usable(at)), Some(SbasBandEntry::Usable(igp))) = (place, entry) {
+            self.igps[at] = igp.clone();
+            return;
+        }
+        match place {
+            Some(Place::Usable(at)) => drop(self.igps.remove(at)),
+            Some(Place::Unavailable(at)) => drop(self.unavailable.remove(at)),
+            None => {}
+        }
+        self.index.remove(point);
         match entry {
-            Some(SbasBandEntry::Usable(point)) => {
-                if let Some(existing) = self
-                    .igps
-                    .iter_mut()
-                    .find(|p| same_point(p.lat_deg, p.lon_deg))
-                {
-                    *existing = point.clone();
-                } else {
-                    self.igps.push(point.clone());
-                }
+            Some(SbasBandEntry::Usable(igp)) => {
+                self.index.insert(point, Place::Usable(self.igps.len()));
+                self.igps.push(igp.clone());
             }
-            Some(SbasBandEntry::Unavailable(point)) => {
-                self.igps.retain(|p| !same_point(p.lat_deg, p.lon_deg));
-                self.unavailable.push(point.clone());
+            Some(SbasBandEntry::Unavailable(igp)) => {
+                let place = Place::Unavailable(self.unavailable.len());
+                self.index.insert(point, place);
+                self.unavailable.push(igp.clone());
             }
-            None => self.igps.retain(|p| !same_point(p.lat_deg, p.lon_deg)),
+            None => {}
         }
     }
 
@@ -707,19 +729,14 @@ impl SbasIonoGrid {
             let Some(point) = selected.points[corner] else {
                 continue;
             };
-            *entry = self
-                .igps
-                .iter()
-                .find(|p| is_at(p.lat_deg, p.lon_deg, point));
-            if entry.is_none() {
-                let unavailable = self
-                    .unavailable
-                    .iter()
-                    .find(|p| is_at(p.lat_deg, p.lon_deg, point))?;
-                if unavailable.reason != SbasIgpUnavailableReason::NotMonitored {
-                    return None;
+            match self.index.get(point)? {
+                Place::Usable(at) => *entry = Some(self.igps.get(at)?),
+                Place::Unavailable(at) => {
+                    if self.unavailable.get(at)?.reason != SbasIgpUnavailableReason::NotMonitored {
+                        return None;
+                    }
+                    selected = selected.without(corner)?;
                 }
-                selected = selected.without(corner)?;
             }
         }
         Some(CoveringPoints {
@@ -731,7 +748,7 @@ impl SbasIonoGrid {
     /// Whether the latest mask of a band holds `point`.
     fn masks_point(&self, point: GridPoint) -> bool {
         if self.band_masks.is_empty() {
-            self.igps.iter().any(|p| is_at(p.lat_deg, p.lon_deg, point))
+            self.index.get(point).is_some()
         } else {
             self.band_masks
                 .values()
@@ -749,30 +766,29 @@ impl SbasIonoGrid {
                 .get(&band)
                 .is_some_and(|points| !points.is_empty());
         }
-        let (sign, first) = if south { (-1, 40) } else { (1, 0) };
-        self.igps.iter().any(|p| {
-            let on_row =
-                |row: i32| (p.lat_deg - f64::from(sign * row)).abs() < SBAS_IGP_COORD_EPS_DEG;
-            let shared = |quarter: i32| {
-                is_at(
-                    p.lat_deg,
-                    p.lon_deg,
-                    (sign * 85, grid_points::wrapped(first + 90 * quarter)),
-                )
-            };
-            on_row(60) || on_row(70) || (on_row(85) && !(0..4).any(shared))
-        })
+        self.lists_polar_band[usize::from(south)]
     }
 }
 
-/// Whether a listed point is `point`, whole turns of longitude apart or not.
-fn is_at(lat_deg: f64, lon_deg: f64, point: GridPoint) -> bool {
-    let (lat, lon) = point;
-    if (lat_deg - f64::from(lat)).abs() >= SBAS_IGP_COORD_EPS_DEG {
-        return false;
-    }
-    let apart = (grid_lon(lon_deg) - f64::from(lon)).abs();
-    apart < SBAS_IGP_COORD_EPS_DEG || 360.0 - apart < SBAS_IGP_COORD_EPS_DEG
+/// Whether `igp` is a point that band 10 (`south`) or band 9 has and bands 0 to 8 do not.
+fn only_in_polar_band(igp: &SbasIgp, south: bool) -> bool {
+    let (sign, first) = if south { (-1, 40) } else { (1, 0) };
+    let on_row = |row: i32| (igp.lat_deg - f64::from(sign * row)).abs() < SBAS_IGP_COORD_EPS_DEG;
+    let shared = |quarter: i32| {
+        let point = (sign * 85, grid_points::wrapped(first + 90 * quarter));
+        grid_point(igp.lat_deg, igp.lon_deg) == Some(point)
+    };
+    on_row(60) || on_row(70) || (on_row(85) && !(0..4).any(shared))
+}
+
+/// The point of whole degrees at a listed position, whole turns of longitude apart or not.
+/// `None` where the position is on none.
+fn grid_point(lat_deg: f64, lon_deg: f64) -> Option<GridPoint> {
+    let lon_deg = grid_lon(lon_deg);
+    let (lat, lon) = (libm::round(lat_deg), libm::round(lon_deg));
+    ((lat_deg - lat).abs() < SBAS_IGP_COORD_EPS_DEG
+        && (lon_deg - lon).abs() < SBAS_IGP_COORD_EPS_DEG)
+        .then(|| (lat as i32, grid_points::wrapped(lon as i32)))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2511,6 +2527,45 @@ struct SbasIonoStencil<'a> {
 }
 
 impl SbasIonoStencil<'_> {
+    /// The slant delay at `frequency_hz`, which is positive and finite.
+    fn delay_m(&self, frequency_hz: f64) -> Option<f64> {
+        finite_result(
+            || slant_delay::<f64>(self, frequency_hz),
+            || slant_delay::<Wide>(self, frequency_hz),
+        )
+    }
+
+    /// The variance of the slant delay at `frequency_hz` and the finite epoch `t_j2000_s`.
+    fn variance_m2(
+        &self,
+        frequency_hz: f64,
+        t_j2000_s: f64,
+        model: SbasIonoVarianceModel,
+    ) -> Option<f64> {
+        match model {
+            SbasIonoVarianceModel::RtklibAgeScaled => finite_result(
+                || rtklib_slant_variance::<f64>(self, frequency_hz, t_j2000_s),
+                || rtklib_slant_variance::<Wide>(self, frequency_hz, t_j2000_s),
+            ),
+            SbasIonoVarianceModel::Do229 => self.do229_variance_m2(frequency_hz),
+        }
+    }
+
+    /// `None` also where a point has no finite non-negative GIVE variance.
+    fn do229_variance_m2(&self, frequency_hz: f64) -> Option<f64> {
+        for point in self.points.iter().flatten() {
+            let give_variance_m2 = point.give_variance_m2?;
+            if !give_variance_m2.is_finite() || give_variance_m2 < 0.0 {
+                return None;
+            }
+        }
+        finite_result(
+            || do229_slant_variance::<f64>(self, frequency_hz),
+            || do229_slant_variance::<Wide>(self, frequency_hz),
+        )
+        .filter(|&variance_m2| variance_m2 >= 0.0)
+    }
+
     /// The sum over the covering points of the weight times `term`.
     fn sum<T: Real>(&self, term: impl Fn(T, &SbasIgp) -> T) -> T {
         self.points
@@ -4230,6 +4285,128 @@ mod tests {
         );
         assert!(listed(grid.igps(), 0.0, -170.0).is_none());
         assert_eq!(grid.igps().len(), band9_points.len() - 1);
+    }
+
+    /// The index names the place of every listed point and of no other, after random masks
+    /// and delays, in a frozen copy and in a grid built from the list.
+    #[test]
+    fn the_index_follows_the_lists_through_masks_and_delays() {
+        let check = |grid: &SbasIonoGrid| {
+            let mut listed = 0;
+            for lat in (-85..=85).step_by(5) {
+                for lon in (-180..180).step_by(5) {
+                    let at =
+                        |lat_deg, lon_deg| (lat_deg, lon_deg) == (f64::from(lat), f64::from(lon));
+                    let usable = grid.igps.iter().position(|p| at(p.lat_deg, p.lon_deg));
+                    let other = grid
+                        .unavailable
+                        .iter()
+                        .position(|p| at(p.lat_deg, p.lon_deg));
+                    let place = usable.map(Place::Usable).or(other.map(Place::Unavailable));
+                    assert_eq!(grid.index.get((lat, lon)), place);
+                    listed += usize::from(place.is_some());
+                }
+            }
+            assert_eq!(listed, grid.igps.len() + grid.unavailable.len());
+        };
+        let mut state = 88_172_645_463_325_252_u64;
+        let mut below = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) % bound
+        };
+        let mut store = SbasCorrectionStore::new();
+        let mut masked = [0; 11];
+        let mut unavailable = 0;
+        for step in 0..600 {
+            let band = below(11) as u8;
+            let message = if step < 11 || below(12) == 0 {
+                let band = if step < 11 { step as u8 } else { band };
+                let keep = 40 + below(61);
+                let mask: [bool; 201] = core::array::from_fn(|position| {
+                    igp_location(band, position).is_some() && below(100) < keep
+                });
+                masked[usize::from(band)] = mask.iter().filter(|&&set| set).count() as u64;
+                SbasMessage::IgpMask(SbasIgpMask {
+                    preamble: 0x53,
+                    band_number: band,
+                    iodi: 0,
+                    mask,
+                    reserved: SpareBits(vec![(0, 4), (0, 1)]),
+                })
+            } else {
+                let blocks = masked[usize::from(band)].div_ceil(15).max(1);
+                SbasMessage::IonoDelays(SbasIonoDelays {
+                    preamble: 0x53,
+                    band_number: band,
+                    block_id: below(blocks) as u8,
+                    iodi: 0,
+                    entries: core::array::from_fn(|_| SbasIgpDelay {
+                        vertical_delay: if below(9) == 0 {
+                            511
+                        } else {
+                            below(500) as u16
+                        },
+                        givei: below(16) as u8,
+                    }),
+                    reserved: SpareBits(vec![(0, 7)]),
+                })
+            };
+            store.ingest(&message, geo(), epoch(step as f64)).unwrap();
+            if let Some(grid) = store.iono_grid(geo()) {
+                if step % 7 == 0 {
+                    check(grid);
+                    check(&grid.clone());
+                    check(&SbasIonoGrid::new(grid.igps.clone(), 0));
+                    unavailable = unavailable.max(grid.unavailable.len());
+                }
+            }
+        }
+        assert!(unavailable > 50, "{unavailable}");
+    }
+
+    /// The first of two entries for one point counts, longitudes may be whole turns apart,
+    /// and points off the grid are not found. Equality and `Debug` show the lists alone.
+    #[test]
+    fn a_grid_from_a_list_finds_its_points_by_whole_degrees() {
+        let point = |lat_deg: f64, lon_deg: f64, vertical_delay_m: f64| SbasIgp {
+            lat_deg,
+            lon_deg,
+            vertical_delay_m,
+            give_variance_m2: Some(0.5),
+            t0_j2000_s: 0.0,
+        };
+        let grid = SbasIonoGrid::new(
+            vec![
+                point(f64::NAN, 5.0, 9.0),
+                point(0.0, 2.5, 9.0),
+                point(0.0, 360.0 * 40.0, 1.0),
+                point(0.0, 0.0, 9.0),
+                point(0.0, -355.0, 2.0),
+                point(5.0, 0.0, 3.0),
+                point(5.0, 5.0, 4.0),
+            ],
+            0,
+        );
+        assert_eq!(grid.index.get((0, 0)), Some(Place::Usable(2)));
+        assert_eq!(grid.index.get((0, 5)), Some(Place::Usable(4)));
+        let receiver = Wgs84Geodetic::new(2.5_f64.to_radians(), 2.5_f64.to_radians(), 0.0).unwrap();
+        let delay = grid
+            .slant_delay_m(receiver, core::f64::consts::FRAC_PI_2, 0.0, F_L1_HZ)
+            .unwrap();
+        assert!((delay - 2.5).abs() < 1.0e-12, "{delay}");
+
+        let one = SbasIonoGrid::new(vec![point(0.0, 0.0, 1.0)], 3);
+        let mut other = one.clone();
+        other.index = PointIndex::default();
+        assert_eq!(one, other);
+        assert_eq!(
+            format!("{one:?}"),
+            "SbasIonoGrid { igps: [SbasIgp { lat_deg: 0.0, lon_deg: 0.0, vertical_delay_m: 1.0, \
+             give_variance_m2: Some(0.5), t0_j2000_s: 0.0 }], unavailable: [], band_entries: [], \
+             band_masks: {}, entries_written: 0, iodi: 3, variance_model: Do229 }"
+        );
     }
 
     /// A band's mask that drops points and is restored before the band's delays
