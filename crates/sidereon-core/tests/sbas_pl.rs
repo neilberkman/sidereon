@@ -896,17 +896,36 @@ fn the_root_sum_square_keeps_its_range() {
     assert_eq!(sigma(1.0, f64::MAX, f64::MAX), None);
 }
 
-/// A receiver without degradation parameters adds 8 m to the UDRE sigma.
+/// The default is the case without degradation parameters, 8 m on the UDRE sigma. The
+/// explicit statement that every term is zero adds nothing.
 #[test]
-fn eight_meters_stand_for_missing_degradation_parameters() {
-    let sigma = sigma_flt_m_for_udrei(
-        5,
-        &DegradationParams {
+fn the_default_adds_eight_meters_for_missing_degradation_parameters() {
+    let default = DegradationParams::default();
+    assert_eq!(
+        default,
+        DegradationParams {
+            delta_udre: 1.0,
             eps_fc_m: 8.0,
-            ..DegradationParams::none()
-        },
+            eps_rrc_m: 0.0,
+            eps_ltc_m: 0.0,
+            eps_er_m: 0.0,
+            eps_iono_m: 0.0,
+            rss_udre: false,
+        }
     );
-    assert_abs_diff(sigma.expect("sigma"), 8.911_866_218_257_92, 1.0e-14);
+    let sigma = |degradation| sigma_flt_m_for_udrei(5, &degradation).expect("sigma");
+    assert_abs_diff(sigma(default), 8.911_866_218_257_92, 1.0e-14);
+    assert_abs_diff(
+        sigma(DegradationParams::none()),
+        0.911_866_218_257_92,
+        1.0e-15,
+    );
+    // The factor of message types 27 and 28 multiplies the UDRE sigma alone.
+    let scaled = DegradationParams {
+        delta_udre: 3.0,
+        ..default
+    };
+    assert_abs_diff(sigma(scaled), 10.735_598_654_773_76, 1.0e-14);
 }
 
 /// The GIVE sigma and the ionospheric term of a GLONASS satellite take the squared ratio

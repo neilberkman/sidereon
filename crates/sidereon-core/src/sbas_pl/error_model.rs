@@ -14,6 +14,9 @@ use super::{ProtectionGeometry, SbasPlError};
 /// SBAS ionospheric shell height used by DO-229, in kilometers.
 pub const SBAS_IONOSPHERE_SHELL_HEIGHT_KM: f64 = SBAS_SHELL_HEIGHT_KM;
 
+/// Addition to the UDRE sigma where the degradation parameters are not applied, meters.
+const DEGRADATION_NOT_APPLIED_M: f64 = 8.0;
+
 /// Highest GLONASS L1 carrier, of channel +6: 1605.375 MHz.
 const GLONASS_HIGHEST_L1_HZ: f64 = 1_605_375_000.0;
 
@@ -227,6 +230,9 @@ impl Default for AirborneModel {
 /// `rss_udre` its flag `RSS_UDRE`. The fast and long-term sigma is
 /// `delta_udre * sigma_udre + eps_fc_m + eps_rrc_m + eps_ltc_m + eps_er_m` with
 /// `rss_udre` false, and the root sum square of the same five terms with it true.
+///
+/// [`DegradationParams::default`] is the case without degradation parameters, 8 m on the
+/// UDRE sigma; [`DegradationParams::none`] states that every term is zero.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DegradationParams {
     /// Factor of the UDRE sigma from MT27 or MT28, 1 without either message.
@@ -249,12 +255,11 @@ pub struct DegradationParams {
 }
 
 impl DegradationParams {
-    /// Degradation applied, with every term zero and `delta_udre` 1. Also the default.
+    /// Degradation applied, with every term zero and `delta_udre` 1: the explicit statement
+    /// that the caller knows the terms, and that they are zero.
     ///
-    /// This is not the case of a receiver that applies the corrections without the
-    /// degradation parameters. For that one ICAO Annex 10 (Volume I, Appendix B,
-    /// 3.5.5.6.2) adds 8 m to the UDRE sigma: set `eps_fc_m` to 8 and leave `rss_udre`
-    /// false.
+    /// Without any knowledge of the terms take [`DegradationParams::default`], which adds
+    /// 8 m.
     pub const fn none() -> Self {
         Self {
             delta_udre: 1.0,
@@ -279,8 +284,20 @@ impl DegradationParams {
 }
 
 impl Default for DegradationParams {
+    /// Degradation parameters not applied: 8 m are added to the UDRE sigma, as ICAO Annex 10
+    /// (Volume I, Appendix B, 3.5.5.6.2) does for a receiver that applies the corrections
+    /// without them. `eps_fc_m` is 8, the other terms are zero, `delta_udre` is 1 and
+    /// `rss_udre` false.
+    ///
+    /// A caller who computes the terms sets all of them, `eps_fc_m` too. The 8 m stand in
+    /// `eps_fc_m` and are used with `rss_udre` true as well, as one term of the root sum
+    /// square, which the Annex does not provide for. If you set `rss_udre` or any term, start
+    /// from [`DegradationParams::none`].
     fn default() -> Self {
-        Self::none()
+        Self {
+            eps_fc_m: DEGRADATION_NOT_APPLIED_M,
+            ..Self::none()
+        }
     }
 }
 
