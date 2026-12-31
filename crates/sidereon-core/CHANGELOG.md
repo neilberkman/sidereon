@@ -4,15 +4,19 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- `DegradationParams::default()` is the case in which the degradation parameters are not applied: `eps_fc_m` is 8, where it was 0. ICAO Annex 10 (Volume I, Appendix B, 3.5.5.6.2) adds 8 m to the UDRE sigma for a receiver that applies SBAS corrections without them, so the former default was too small for everybody who did not compute the terms. Default protection levels get larger: for UDREI 5 `sigma_flt_m_for_udrei` gives 8.91 m, where it gave 0.91 m. If your degradation terms are known to be zero, write `DegradationParams::none()`, which keeps its zeros and the former numbers. If you compute the terms, set all of them, `eps_fc_m` too: `..Default::default()` now brings the 8 m. The 8 m stand in `eps_fc_m` and are used with `rss_udre` true as well, as one term of the root sum square, which the Annex does not provide for. If you set `rss_udre` or any term, start from `DegradationParams::none()`.
+
 ### Fixed
 
-- The SBAS error model combines the degradation terms of `DegradationParams` as RTCA DO-229 and ICAO Annex 10 do. `sigma_flt_m_for_udrei`, `SbasErrorModel::from_store` and the protection levels of such a model change where a term or `delta_udre` was set, in every version from 0.15.0 to 4.17.0. With every term zero and `delta_udre` 1, the default, these sums are the same to the last bit.
+- The SBAS error model combines the degradation terms of `DegradationParams` as RTCA DO-229 and ICAO Annex 10 do. `sigma_flt_m_for_udrei`, `SbasErrorModel::from_store` and the protection levels of such a model change where a term or `delta_udre` was set, in every version from 0.15.0 to 4.17.0. With every term zero and `delta_udre` 1, `DegradationParams::none()`, these sums are the same to the last bit.
   - With `rss_udre` false, `eps_fc_m`, `eps_rrc_m`, `eps_ltc_m` and `eps_er_m` are added to the UDRE sigma. Their sum was combined with it as a root sum square, and the sigma was too small: for UDREI 5 and one term of 1 m it was 1.35 m instead of 1.91 m.
   - `delta_udre` multiplies the UDRE sigma, as the factor of message types 27 and 28 does, with `rss_udre` false and true. It multiplied the variance, so the sigma was too small for a factor above 1 (4 only doubled it) and too large for one below 1. If you passed the square of the broadcast factor, pass the factor itself now.
   - `eps_iono_m` is added to the GIVE sigma of each grid point, before the interpolation and the obliquity factor. It was added after both, which is too small by up to the obliquity factor where the message has `RSS_iono` 0. Where it has `RSS_iono` 1, the old sigma could be too small or too large, and the new one is an upper bound.
 - `sigma_flt_m_for_udrei` gives every sigma within the range of binary64, with `rss_udre` false and true. It gave `None` where a square is beyond that range, as for `eps_fc_m` 1e200.
 - `SbasErrorModel::from_store` multiplies the ionospheric sigma of GLONASS satellites, `eps_iono_m` included, by the square of the ratio of their L1 carrier to that of GPS. It used the GPS value, too small by up to 3.8 %, since 0.15.0. The frequency channel is not in the store, so the ratio is that of the highest channel, 1605.375 MHz: 1.0384 for every GLONASS satellite, an upper bound for the lower channels.
-- `SbasIonoGrid::variance_at_ipp`, and `SbasErrorModel::from_store` through it, take the grid points that ICAO Annex 10 (3.5.5.5.4) and DO-229 select from the IGP mask. They took the nearest rows and columns with a usable point, whatever their distance, and with three points extrapolated outside their triangle. The GIVE sigma could be too small, also with the default `DegradationParams`, or stand where no correction may be used, in every version from 0.15.0 to 4.17.0. `slant_delay_m` and the `slant_variance` functions are unchanged; they keep the points of RTKLIB, and the documentation of `from_store` says where the two differ.
+- `SbasIonoGrid::variance_at_ipp`, and `SbasErrorModel::from_store` through it, take the grid points that ICAO Annex 10 (3.5.5.5.4) and DO-229 select from the IGP mask. They took the nearest rows and columns with a usable point, whatever their distance, and with three points extrapolated outside their triangle. The GIVE sigma could be too small, also without degradation terms, or stand where no correction may be used, in every version from 0.15.0 to 4.17.0. `slant_delay_m` and the `slant_variance` functions are unchanged; they keep the points of RTKLIB, and the documentation of `from_store` says where the two differ.
   - Refused now, with `None` and with `SbasPlError::InvalidErrorModel` from `from_store`:
     - The mask has only three points of the cell, the pierce point is outside their triangle, and no cell of 10 by 10 degrees holds it.
     - The mask has all four, one is not monitored, and the pierce point is outside the triangle of the others. A larger cell is not tried.
@@ -25,7 +29,6 @@ All notable changes to `sidereon-core` are documented here.
 
 ### Documentation
 
-- `DegradationParams::none()`, the default, means that the degradation parameters are applied and all of them are zero. A receiver that applies corrections without degradation parameters has to add 8 m to the UDRE sigma (ICAO Annex 10, 3.5.5.6.2): set `eps_fc_m` to 8. The values of `none()` did not change.
 - `sbas_pl::sigma_tropo_m` names 5 degrees as the lowest elevation of its mapping function. Lower elevations still give a value.
 
 ## [4.17.0] - 2026-12-30
