@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use crate::araim::ism::Ism;
 use crate::araim::protection::{design_row, gain_matrix_enu, ProtectionModel};
 use crate::araim::subset_solutions::names_a_satellite_twice;
+use crate::astro::math::ad::ScaledF64;
 use crate::astro::math::cephes::normal_isf;
 use crate::astro::math::linear::{invert_symmetric_pd, normal_equations_weighted};
 use crate::quality::{QualityError, DEFAULT_P_FA};
@@ -154,6 +155,9 @@ pub fn wtest_noncentrality_components(
 ///
 /// This is a pre-data design calculation. It consumes only the design matrix
 /// and externally supplied range sigmas, never residuals or measured ranges.
+///
+/// A bias, external effect or bias-to-noise ratio beyond the binary64 range is
+/// [`QualityError::InvalidReliabilityParameter`].
 pub fn reliability_design(
     rows: &[RangeReliabilityRow],
     options: &ReliabilityOptions,
@@ -175,7 +179,9 @@ pub fn reliability_design(
 ///
 /// The protection model supplies the range sigmas. The calculation is pre-data
 /// and does not consume residuals or measured pseudoranges. A satellite named
-/// twice is [`AraimError::InsufficientGeometry`].
+/// twice is [`AraimError::InsufficientGeometry`]. A bias, external effect or
+/// bias-to-noise ratio beyond the binary64 range is
+/// [`AraimError::InvalidAllocation`], as are invalid options.
 pub fn reliability_araim(
     geometry: &AraimGeometry,
     model: &dyn ProtectionModel,
@@ -327,10 +333,28 @@ where
             n_uncheckable += 1;
             (None, None, None)
         } else {
-            let mdb = row.sigma_m * (lambda0 / redundancy).sqrt();
-            let bnr = (lambda0 * (1.0 - redundancy) / redundancy).sqrt();
+            // Only where the quotient overflows, its square root is formed from
+            // the two roots.
+            let root = |numerator: f64| {
+                let quotient = numerator / redundancy;
+                if quotient.is_finite() {
+                    quotient.sqrt()
+                } else {
+                    numerator.sqrt() / redundancy.sqrt()
+                }
+            };
+            let mdb = row.sigma_m * root(lambda0);
+            let bnr = root(lambda0 * (1.0 - redundancy));
+            let external = external(idx, mdb);
+            if ![mdb, bnr]
+                .into_iter()
+                .chain(external.into_iter().flatten())
+                .all(f64::is_finite)
+            {
+                return Err(QualityError::InvalidReliabilityParameter);
+            }
             update_max_mdb(&mut max_mdb_m, &row.id, mdb);
-            (Some(mdb), external(idx, mdb), Some(bnr))
+            (Some(mdb), external, Some(bnr))
         };
 
         per_observation.push(ObservationReliability {
@@ -386,7 +410,20 @@ fn state_external(
     let row = &rows[idx];
     let scale = mdb_m / (row.sigma_m * row.sigma_m);
     let qh = mat_vec(q_xx, &row.design_row);
-    Some([qh[0] * scale, qh[1] * scale, qh[2] * scale])
+    Some(std::array::from_fn(|i| {
+        let effect = qh[i] * scale;
+        if effect.is_finite() {
+            return effect;
+        }
+        // The quotient by the square of sigma can overflow where the effect
+        // does not.
+        let sigma = ScaledF64::from_f64(row.sigma_m);
+        ScaledF64::from_f64(qh[i])
+            .mul(ScaledF64::from_f64(mdb_m))
+            .div(sigma)
+            .div(sigma)
+            .to_f64()
+    }))
 }
 
 fn update_min_redundancy(pair: &mut Option<(String, f64)>, id: &str, value: f64) {
@@ -488,6 +525,66 @@ mod tests {
             let dx = full_state_external(&rows[idx], &q_xx, mdb);
             let bnr_full = quadratic_form(&normal, &dx).sqrt();
             assert_close(bnr_full, obs.bias_to_noise.expect("checkable BNR"), 2.0e-12);
+        }
+    }
+
+    #[test]
+    fn results_beyond_the_binary64_range_are_refused() {
+        let rows = algebraic_rows();
+        let largest = options_with_lambda(f64::MAX);
+        let report = reliability_design(&rows, &largest).expect("representable biases");
+        let reference = reliability_design(&rows, &options_with_lambda(1.0)).expect("unit lambda");
+        for (obs, unit) in report
+            .per_observation
+            .iter()
+            .zip(&reference.per_observation)
+        {
+            // The biases are proportional to the root of the noncentrality.
+            let root = f64::MAX.sqrt();
+            for (value, unit) in [
+                (obs.mdb_m, unit.mdb_m),
+                (obs.bias_to_noise, unit.bias_to_noise),
+            ] {
+                let ratio = value.expect("checkable") / root / unit.expect("checkable");
+                assert_close(ratio, 1.0, 1.0e-14);
+            }
+        }
+
+        let mut rows = equal_precision_rows(2, 1.0e154);
+        rows[0].id = "far".to_owned();
+        assert_eq!(
+            reliability_design(&rows, &largest),
+            Err(QualityError::InvalidReliabilityParameter)
+        );
+    }
+
+    #[test]
+    fn external_effects_are_returned_wherever_they_are_representable() {
+        let rows = |sigma_m: f64| {
+            [
+                [1.0, 0.2, 0.3],
+                [-0.5, 1.0, 0.1],
+                [0.2, -1.0, 0.7],
+                [0.4, 0.4, -1.0],
+                [-0.9, -0.3, 0.5],
+            ]
+            .iter()
+            .enumerate()
+            .map(|(idx, design)| row(&format!("r{idx}"), &design.map(|x| 0.1 * x), sigma_m))
+            .collect::<Vec<_>>()
+        };
+        // The effects are proportional to sigma and to the root of the
+        // noncentrality.
+        let unit = reliability_design(&rows(1.0), &options_with_lambda(1.0)).expect("unit sigma");
+        let report = reliability_design(&rows(1.0e-154), &options_with_lambda(f64::MAX))
+            .expect("representable effects");
+        let factor = 1.0e-154 * f64::MAX.sqrt();
+        for (obs, unit) in report.per_observation.iter().zip(&unit.per_observation) {
+            let effect = obs.external_enu_m.expect("three states");
+            let unit = unit.external_enu_m.expect("three states");
+            for (effect, unit) in effect.into_iter().zip(unit) {
+                assert_close(effect / (factor * unit), 1.0, 1.0e-12);
+            }
         }
     }
 

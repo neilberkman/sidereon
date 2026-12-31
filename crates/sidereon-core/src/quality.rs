@@ -114,7 +114,8 @@ pub enum QualityError {
     InvalidDof,
     /// RAIM weights must be positive finite values.
     InvalidWeight,
-    /// Reliability parameter must be positive finite or inside its valid interval.
+    /// Reliability parameter must be positive finite or inside its valid interval,
+    /// and the reliability results must be inside the binary64 range.
     InvalidReliabilityParameter,
     /// RAIM residuals must be finite and aligned with used satellites.
     InvalidResiduals,
