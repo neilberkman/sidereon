@@ -1902,7 +1902,7 @@ fn mask_from_indices(indices: impl IntoIterator<Item = u8>, width: usize) -> u64
 /// Carrier frequency of a HAS signal index: the band frequency of the physical
 /// signal HAS SIS ICD Table 20 assigns the index. A reserved index has none.
 fn has_signal_frequency_hz(system: GnssSystem, signal_id: u8) -> Result<f64> {
-    crate::ssr::has_signal(system, signal_id)
+    crate::gnss_signal::has_signal(system, signal_id)
         .and_then(|signal| signal.carrier_frequency_hz(None))
         .ok_or_else(|| Error::Parse(format!("unsupported HAS signal {signal_id} for {system:?}")))
 }
@@ -6936,7 +6936,10 @@ mod tests {
         let mut store = crate::ssr::SsrCorrectionStore::new();
         store.ingest_has_mt1(&dec, reception).unwrap();
         assert_eq!(
-            store.phase_bias(sat, crate::ssr::SsrRawSignal::galileo_has(sat.system, 0)),
+            store.phase_bias(
+                sat,
+                crate::gnss_signal::SsrRawSignal::galileo_has(sat.system, 0)
+            ),
             Some(expected_m2)
         );
 

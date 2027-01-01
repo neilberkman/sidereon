@@ -3575,7 +3575,7 @@ mod tests {
     fn range_m(source: &ArcSource, sat: GnssSatelliteId, receiver: [f64; 3]) -> f64 {
         let position = source.states[&sat];
         let range = |tau_s: f64| {
-            let rotated = crate::geometry::range::sagnac_rotate_exact(
+            let rotated = crate::sagnac::sagnac_rotate_exact(
                 position,
                 tau_s,
                 crate::constants::OMEGA_E_DOT_RAD_S,

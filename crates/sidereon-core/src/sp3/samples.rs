@@ -20,7 +20,6 @@ use crate::astro::time::civil::j2000_seconds_from_split;
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::constants::{KM_TO_M, US_TO_S};
 use crate::id::GnssSatelliteId;
-use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::sp3::interp::{instant_to_j2000_seconds, PreciseSatSeries, Sp3InterpolationOptions};
 use crate::sp3::sample_axis::SampleAxis;
 use crate::sp3::{PreciseEphemerisInterpolant, Sp3, Sp3AccuracyValue, Sp3State};
@@ -464,7 +463,7 @@ impl PreciseEphemerisSamples {
         self.interpolant.satellites()
     }
 
-    pub(super) fn interpolant(&self) -> &PreciseEphemerisInterpolant {
+    pub(crate) fn interpolant(&self) -> &PreciseEphemerisInterpolant {
         &self.interpolant
     }
 
@@ -543,71 +542,6 @@ fn validate_accuracy_samples(
     }
 
     Ok((samples, accuracy))
-}
-
-impl ObservableEphemerisSource for PreciseEphemerisSamples {
-    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
-        Some(self.time_scale())
-    }
-
-    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
-        self.interpolant
-            .is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
-    }
-
-    fn allows_extrapolation(&self) -> bool {
-        self.interpolation_options().extrapolate()
-    }
-
-    fn observable_state_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> core::result::Result<ObservableState, ObservablesError> {
-        let state = self
-            .state_at_j2000_seconds(sat, t_j2000_s)
-            .map_err(ObservablesError::Ephemeris)?;
-        Ok(ObservableState {
-            position_ecef_m: state.position.as_array(),
-            clock_s: state.clock_s,
-        })
-    }
-
-    /// The `peph2pos` relativistic term for the product clock this source returns.
-    fn clock_relativity_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> crate::spp::ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
-            self.position_after_ephpos_step(sat, t_j2000_s)
-        })
-    }
-
-    /// The `peph2pos` satellite velocity: the positions at `t_j2000_s` and 1 ms later,
-    /// differenced over 1 ms.
-    fn velocity_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> Option<core::result::Result<[f64; 3], ObservablesError>> {
-        Some(
-            crate::sp3::peph2pos_velocity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
-                self.position_after_ephpos_step(sat, t_j2000_s)
-            })
-            .map_err(ObservablesError::Ephemeris),
-        )
-    }
-
-    fn velocity_selected_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &crate::astro::time::ExactEpochQuery,
-        selection_j2000_s: f64,
-    ) -> core::result::Result<[f64; 3], ObservablesError> {
-        self.interpolant
-            .velocity_selected_at_epoch_query(sat, epoch, selection_j2000_s)
-    }
 }
 
 impl Sp3 {

@@ -7,7 +7,6 @@ use std::fmt;
 
 use crate::constants::C_M_S;
 pub use crate::dop::{dop, Dop, DopError, LineOfSight};
-use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::id::GnssSystem;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 pub use crate::quality::{
@@ -15,8 +14,10 @@ pub use crate::quality::{
     FdeUnresolved, FdeUnresolvedReason,
 };
 use crate::rinex::observations::{pseudoranges, ObsEpochTime, ObservationFile, SignalPolicy};
+use crate::rinex_nav::BroadcastEphemeris;
 use crate::rtcm::{self, MsmKind};
 use crate::sbas::SbasIonoGrid;
+use crate::sp3::Sp3;
 pub use crate::spp::rtklib::{
     solve_rtklib, RtklibFaultExclusion, RtklibSppError, RtklibSppOptions, RtklibSppSolution,
 };
@@ -240,7 +241,7 @@ impl RinexSppAssemblySource for BroadcastEphemeris {
 /// Put a NAV product's ionosphere coefficients in `corrections`.
 fn set_ionosphere(
     corrections: &mut RinexSppBroadcastCorrections,
-    iono: crate::ephemeris::IonoCorrections,
+    iono: crate::rinex_nav::IonoCorrections,
 ) {
     corrections.klobuchar = iono
         .gps
@@ -1773,7 +1774,7 @@ where
         .collect())
 }
 
-fn klobuchar_from_alpha_beta(value: crate::ephemeris::KlobucharAlphaBeta) -> KlobucharCoeffs {
+fn klobuchar_from_alpha_beta(value: crate::rinex_nav::KlobucharAlphaBeta) -> KlobucharCoeffs {
     KlobucharCoeffs {
         alpha: value.alpha,
         beta: value.beta,

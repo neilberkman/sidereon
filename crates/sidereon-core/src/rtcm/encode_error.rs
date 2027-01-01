@@ -5,7 +5,7 @@ use core::fmt;
 use super::msm::MsmKind;
 use super::ssr::SsrKind;
 use super::RtcmDeparture;
-use crate::ephemeris::LnavRecordError;
+use crate::rinex_nav::LnavRecordError;
 use crate::{GnssSatelliteId, GnssSystem, SatelliteIdError};
 
 /// How an RTCM field states its value on the wire.

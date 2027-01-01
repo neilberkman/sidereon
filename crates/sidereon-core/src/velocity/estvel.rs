@@ -10,8 +10,8 @@ use crate::astro::math::vec3;
 use crate::constants::{C_M_S, OMEGA_E_DOT_RAD_S};
 use crate::dop::ecef_to_enu_rotation;
 use crate::estimation::substrate::frames::{rtklib_ecef2pos, rtklib_range_and_los, rtklib_satazel};
-use crate::geometry::range::sagnac_range_rate_first_order;
 use crate::id::GnssSatelliteId;
+use crate::sagnac::sagnac_range_rate_first_order;
 use num_bigint::BigInt;
 
 const STEP_TOLERANCE_M_S: f64 = 1e-6;

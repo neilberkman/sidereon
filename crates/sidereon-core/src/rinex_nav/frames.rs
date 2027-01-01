@@ -1,10 +1,12 @@
 //! RINEX 4 system time offset (`> STO`), Earth orientation (`> EOP`) and ionosphere
 //! (`> ION`) frames.
 
+use crate::ephemeris_types::{
+    BroadcastIonosphere, KlobucharArea, KlobucharCoeffs, NavicL1Klobuchar,
+};
 use crate::format::columns::raw_field;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::ionex::GalileoNequickCoeffs;
-use crate::spp::{BroadcastIonosphere, KlobucharArea, KlobucharCoeffs, NavicL1Klobuchar};
 use crate::validate;
 
 use super::version::RINEX_4_02;

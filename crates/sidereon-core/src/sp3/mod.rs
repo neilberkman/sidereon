@@ -2522,9 +2522,7 @@ pub use samples::{
     sp3_ecef_state_to_eci, PreciseEphemerisAccuracySample, PreciseEphemerisSample,
     PreciseEphemerisSamples, PreciseEphemerisStateSample, PreciseSamplesError,
 };
-pub use verify::{
-    compare_position_series, InterpolationComparison, InterpolationDivergence, ReferenceState,
-};
+pub use verify::{InterpolationComparison, InterpolationDivergence, ReferenceState};
 pub use write::{
     Sp3AccuracyRoundingPolicy, Sp3AccuracyRoundingReport, Sp3DetailedRoundingReport,
     Sp3RoundingReport, Sp3WriteError,

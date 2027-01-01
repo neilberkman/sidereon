@@ -70,6 +70,12 @@ extern crate self as sidereon_core;
 // it via `crate::astro::*`.
 // ---------------------------------------------------------------------------
 
+mod body_axes;
+mod chi2;
+mod ephemeris_types;
+mod gnss_signal;
+mod sagnac;
+mod sbas_id;
 mod validate;
 
 #[cfg(all(test, sidereon_repo_tests))]
@@ -106,6 +112,7 @@ mod broadcast; // broadcast-ephemeris (GPS LNAV / Galileo I/NAV) orbit + clock
 pub mod broadcast_comparison; // broadcast-vs-precise (SISRE orbit/clock) accuracy
 pub mod broadcast_fit; // GPS LNAV/CNAV parameter sets fitted to a precise orbit and clock
 pub mod carrier_phase; // carrier-phase combinations, cycle-slip detection, Hatch smoothing
+mod celestrak_gp;
 pub mod clock_stability; // Allan-family receiver clock stability estimators
 pub mod constants; // shared physical/time constants (used by astro + gnss)
 pub mod constellation; // GNSS constellation identity catalog (CelesTrak/NAVCEN)
@@ -127,7 +134,7 @@ pub mod nmea; // NMEA 0183 sentence parsing, stream grouping, proprietary passth
 pub mod ntrip; // NTRIP network-protocol request, response, and stream handling
 pub mod observables; // forward GNSS observable prediction
 pub mod ppp_corrections; // static-arc PPP correction tables
-pub mod precise_positioning; // static multi-epoch PPP float solve
+pub mod precise_positioning; // static and kinematic PPP
 mod reduced_orbit; // compact mean-element orbit approximation (fitted)
 mod rinex_clock; // RINEX clock satellite-bias parsing and interpolation
 mod rinex_common; // shared RINEX header concepts (time-system label mapping)

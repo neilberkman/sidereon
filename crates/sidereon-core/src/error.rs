@@ -112,7 +112,7 @@ pub enum Error {
     /// number at least zero. It names the field, the value and the reason.
     ContinuityOptions(crate::sp3::ContinuityOptionsError),
     /// An SBAS block holds a value the SBAS wire form cannot carry as held.
-    SbasEncode(Box<crate::sbas::SbasEncodeError>),
+    SbasEncode(Box<crate::sbas::message::SbasEncodeError>),
     /// An RTCM encoder refuses a value it cannot write as held.
     RtcmEncode(Box<crate::rtcm::RtcmEncodeError>),
     /// A decoded RTCM ephemeris names no satellite, or no broadcast record can

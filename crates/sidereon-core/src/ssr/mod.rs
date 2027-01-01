@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::antex::{Antex, AntexDateTime};
-use crate::astro::bodies::sun_moon_ecef;
+use crate::astro::bodies::sun_moon::sun_moon_ecef;
 use crate::astro::frames::transforms::Ut1Gate;
 use crate::astro::math::vec3::{add3, cross3};
 use crate::astro::time::civil::civil_fields_from_j2000_seconds;
@@ -20,18 +20,19 @@ use crate::astro::time::gps_coord::GPS_EPOCH_JD;
 use crate::astro::time::model::{GnssWeekTow, TimeScale};
 use crate::astro::time::scales::TimeScales;
 use crate::astro::time::{DegradeReason, ExactEpochQuery, Validated, ValidityMode};
+use crate::body_axes::satellite_body_pco_to_ecef;
 use crate::constants::{
     C_M_S, GPS_EPOCH_TO_J2000_S, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_WEEK,
 };
-use crate::ephemeris::{BroadcastEphemeris, BroadcastIssue, NavMessage};
 use crate::error::{Error, Result};
 use crate::has::{
     has_mt1_reference_j2000_s, has_validity_interval_s, HasMt1Message, HasPhaseBiasConversion,
 };
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
-use crate::ppp_corrections::satellite_body_pco_to_ecef;
-use crate::rinex_nav::{is_beidou_geo, BroadcastRecord};
+use crate::rinex_nav::{
+    is_beidou_geo, BroadcastEphemeris, BroadcastIssue, BroadcastRecord, NavMessage,
+};
 use crate::rtcm::{Message, SsrKind, SsrMessage, SsrVtecEvaluation, SsrVtecMessage};
 use crate::spp::{EphemerisSource, PositionClock, PositionClockGroupDelay, PseudorangeCode};
 use crate::staleness::StalenessPolicy;
@@ -39,9 +40,9 @@ use crate::staleness::StalenessPolicy;
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod satpos_ssr_oracle_tests;
-mod signal;
-pub use signal::{
-    has_signal, igs_ssr_signal, rtcm_ssr_signal, GnssSignal, SignalCode, SsrRawSignal, SsrSignalKey,
+pub use crate::gnss_signal::{
+    has_signal, igs_ssr_signal, rtcm_ssr_signal, GnssSignal, SignalCode, SsrRawSignal,
+    SsrSignalKey, SsrSource,
 };
 
 const DEFAULT_SSR_STALENESS_S: f64 = 90.0;
@@ -68,27 +69,6 @@ const RTCM_SSR_CLOCK_ACCEL_SCALE_M_S2: f64 = 2.0e-8;
 const RTCM_SSR_CODE_BIAS_SCALE_M: f64 = 1.0e-2;
 /// RTCM 10403.x SSR phase-bias resolution, meters.
 const RTCM_SSR_PHASE_BIAS_SCALE_M: f64 = 1.0e-4;
-
-/// Which stream produced a correction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum SsrSource {
-    /// RTCM SSR messages.
-    RtcmSsr,
-    /// Galileo HAS messages.
-    GalileoHas,
-    /// IGS SSR messages (RTCM message 4076). They follow the RTCM SSR update,
-    /// age and discontinuity rules; their signal identifiers and broadcast
-    /// issues are IGS SSR v1.00's.
-    IgsSsr,
-}
-
-impl SsrSource {
-    /// Whether the source is an RTCM 3 SSR format, RTCM SSR or IGS SSR, whose
-    /// corrections follow the RTCM SSR update, age and discontinuity rules.
-    pub const fn is_rtcm(self) -> bool {
-        matches!(self, Self::RtcmSsr | Self::IgsSsr)
-    }
-}
 
 /// Orbital basis used by stored RAC components.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

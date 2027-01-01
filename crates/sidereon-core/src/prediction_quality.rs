@@ -253,7 +253,6 @@ use crate::estimation::substrate::frames::{
     rtklib_ecef2pos, rtklib_local_frame_defined, rtklib_range_and_los, rtklib_satazel_in_frame,
 };
 use crate::frame::{geodetic_to_itrf, Wgs84Geodetic};
-use crate::geometry::range::sagnac_range_rate_first_order;
 use crate::geometry::visible_at_elevation_mask_rad;
 use crate::orbit_scoring::{
     add_earth_rotation, binary_exponent, error_stats, finite3, largest_magnitude, max_abs,
@@ -262,6 +261,7 @@ use crate::orbit_scoring::{
     velocity_instants_are_valid, ClockDatum, ErrorStats, OrbitRegime, OrbitScoreError,
     RtnComponents, SisreWeightSelection, SisreWeights, TriadVelocity, DEFAULT_VELOCITY_HALF_STEP_S,
 };
+use crate::sagnac::sagnac_range_rate_first_order;
 use crate::signal::CA_CHIP_RATE_HZ;
 use crate::spp::{ClockRelativity, EphemerisSource};
 use crate::velocity::signed_velocity_ratio;

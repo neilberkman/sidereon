@@ -132,7 +132,7 @@ pub mod auto_init;
 pub mod cycle_slip;
 mod fixed;
 mod float;
-mod kinematic;
+pub(crate) mod kinematic;
 mod model;
 mod normal;
 mod prep;
@@ -1439,7 +1439,8 @@ fn apply_elevation_cutoff(
     let cutoff_rad = cutoff_deg * crate::constants::DEG_TO_RAD;
     // RTKLIB `satazel`, which the cutoff reads, puts every satellite at the zenith of a
     // receiver it places at the geocentre, where the local frame is undefined.
-    if crate::spp::rtklib_sees_every_satellite_overhead(state.position_m) {
+    if crate::estimation::substrate::frames::rtklib_sees_every_satellite_overhead(state.position_m)
+    {
         return Err(FloatSolveError::InvalidInput {
             field: ELEVATION_CUTOFF_OPTION,
             reason: LOCAL_ANGLES_UNDEFINED,

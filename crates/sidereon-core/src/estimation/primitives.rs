@@ -18,7 +18,7 @@
 use crate::astro::math::dyadic::add_span_sum_products;
 use crate::astro::math::robust::median_absolute_deviation_wide;
 use crate::astro::math::wide::{Real, Wide};
-use crate::quality;
+use crate::chi2;
 use crate::validate;
 
 /// Public error for estimation/detection primitive validation failures.
@@ -290,7 +290,7 @@ pub fn nis_gate_threshold(dof: usize, confidence: f64) -> Result<f64, PrimitiveE
         return Err(invalid_input("dof", "must be positive"));
     }
     validate_probability(confidence, "confidence")?;
-    quality::chi2_inv(confidence, dof).map_err(|_| invalid_input("confidence", "no chi2 inverse"))
+    chi2::chi2_inv(confidence, dof).map_err(|_| invalid_input("confidence", "no chi2 inverse"))
 }
 
 /// Test a measurement residual against a chi-square gate.

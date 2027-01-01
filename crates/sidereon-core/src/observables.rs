@@ -44,7 +44,6 @@ use crate::constants::{
     C_M_S, F_L1_HZ, J2000_JD, MICROSECONDS_PER_SECOND, OBSERVABLE_TRANSMIT_TIME_ITERATIONS,
     OMEGA_E_DOT_RAD_S, RAD_TO_DEG, SECONDS_PER_DAY,
 };
-use crate::ephemeris::BroadcastEphemeris;
 use crate::estimation::recipe::SagnacRecipe;
 use crate::estimation::substrate::frames::{
     rtklib_ecef2pos, rtklib_local_frame_defined, rtklib_satazel_in_frame,
@@ -55,9 +54,11 @@ use crate::ionex::{
     ionex_slant_delay, ionex_slant_delay_with_policy, ionosphere_delay, Ionex, IonexSlantPolicy,
     IonoModel,
 };
+use crate::rinex_nav::BroadcastEphemeris;
 use crate::sp3::Sp3;
 use crate::spp::EphemerisSource;
 use crate::tropo::{tropo_mapping, tropo_zenith, MappingModel, Met, TropoModel};
+pub(crate) mod precise;
 use crate::validate;
 use crate::Error;
 #[cfg(feature = "parallel")]
@@ -2023,7 +2024,7 @@ pub(crate) struct LocalAngles {
 /// [`TransmitGeometry`] as [`pseudorange_transmit_geometry`] forms it, for
 /// callers that read the local angles only under an option. `local_angles` is
 /// `None` when omitted or for a receiver without a local frame
-/// ([`crate::spp::rtklib_sees_every_satellite_overhead`]), where
+/// ([`crate::estimation::substrate::frames::rtklib_sees_every_satellite_overhead`]), where
 /// [`pseudorange_transmit_geometry`] refuses the undefined angles; every other
 /// field, and the angles elsewhere, are its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2078,7 +2079,7 @@ impl From<TransmitGeometry> for PlacedTransmitGeometry {
 
 /// [`pseudorange_transmit_geometry`] with the local angles left out for a
 /// receiver without a local frame
-/// ([`crate::spp::rtklib_sees_every_satellite_overhead`]), where the range, line of
+/// ([`crate::estimation::substrate::frames::rtklib_sees_every_satellite_overhead`]), where the range, line of
 /// sight, satellite position and clock are still defined.
 pub(crate) fn pseudorange_placed_geometry(
     source: &dyn ObservableEphemerisSource,
@@ -2096,7 +2097,8 @@ pub(crate) fn pseudorange_placed_geometry(
         t_tx_j2000_s,
         sagnac,
     )?;
-    if !crate::spp::rtklib_sees_every_satellite_overhead(receiver_ecef_m) {
+    if !crate::estimation::substrate::frames::rtklib_sees_every_satellite_overhead(receiver_ecef_m)
+    {
         let receiver = topocentric_receiver(receiver_ecef_m)?;
         let topocentric = topocentric_from_los(&receiver, placed.los_unit)?;
         placed.local_angles = Some(LocalAngles {

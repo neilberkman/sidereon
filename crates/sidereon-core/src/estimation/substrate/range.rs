@@ -4,7 +4,7 @@
 //! different references: SPP and the observable predictor rotate the transmit-time
 //! satellite ECEF position with a closed-form Z rotation, while the RTK baseline
 //! filter applies RTKLIB's first-order scalar Sagnac term to the range itself.
-//! Both orders are already pinned in [`crate::geometry::range`]; this substrate is
+//! Both orders are already pinned in [`crate::sagnac`]; this substrate is
 //! the recipe-keyed entry the strategies route through, selecting the op-order by
 //! [`SagnacRecipe`] value instead of each caller owning a copy of the choice.
 //!
@@ -15,7 +15,7 @@
 use crate::astro::math::vec3::{norm3, sub3};
 
 use crate::estimation::recipe::SagnacRecipe;
-use crate::geometry::range::{sagnac_range_first_order, sagnac_rotate_exact};
+use crate::sagnac::{sagnac_range_first_order, sagnac_rotate_exact};
 
 /// Apply the Sagnac (Earth-rotation) correction to a transmit-time satellite
 /// ECEF position, selected by recipe.

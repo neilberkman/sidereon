@@ -1,11 +1,11 @@
 //! An ephemeris source with a chosen NeQuick-G arithmetic.
 
-use super::ionosphere::BroadcastIonosphere;
-use super::source::{
-    ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay,
+use super::source::EphemerisSource;
+use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch, Validated};
+use crate::ephemeris_types::{
+    BroadcastIonosphere, ClockRelativity, PositionClock, PositionClockGroupDelay,
     PositionOptionalClock, RtklibPlacedSatellite, RtklibPreciseState,
 };
-use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch, Validated};
 use crate::id::GnssSatelliteId;
 use crate::ionex::NequickGArithmetic;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};

@@ -41,10 +41,11 @@ use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64};
 use crate::astro::time::model::Instant;
 use crate::astro::time::{ExactEpoch, ExactEpochQuery, Validated};
 use crate::atmosphere::Ionex;
-use crate::ephemeris::{EphemerisSource, Sp3, Sp3State};
 use crate::frame::Wgs84Geodetic;
 use crate::id::GnssSatelliteId;
 use crate::ionex::ionex_slant_delay;
+use crate::sp3::{Sp3, Sp3State};
+use crate::spp::EphemerisSource;
 use crate::spp::{ClockRelativity, PositionClockGroupDelay, PositionOptionalClock};
 
 /// Default staleness cap, in whole days.

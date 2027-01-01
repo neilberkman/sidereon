@@ -83,11 +83,10 @@ pub fn error_ellipse_2x2(
     confidence: f64,
 ) -> Result<ErrorEllipse2, IntegrityError> {
     validate_probability(confidence)?;
-    let scale = crate::quality::chi2_inv(confidence, 2).map_err(|_| {
-        IntegrityError::InvalidProbability {
+    let scale =
+        crate::chi2::chi2_inv(confidence, 2).map_err(|_| IntegrityError::InvalidProbability {
             reason: "out of range",
-        }
-    })?;
+        })?;
     error_ellipse_2x2_scaled(covariance, scale, confidence, None)
 }
 
@@ -108,11 +107,10 @@ pub(crate) fn error_ellipse_2x2_from_psd(
     reference_scale: f64,
 ) -> Result<ErrorEllipse2, IntegrityError> {
     validate_probability(confidence)?;
-    let scale = crate::quality::chi2_inv(confidence, 2).map_err(|_| {
-        IntegrityError::InvalidProbability {
+    let scale =
+        crate::chi2::chi2_inv(confidence, 2).map_err(|_| IntegrityError::InvalidProbability {
             reason: "out of range",
-        }
-    })?;
+        })?;
     error_ellipse_2x2_scaled(covariance, scale, confidence, Some(reference_scale))
 }
 

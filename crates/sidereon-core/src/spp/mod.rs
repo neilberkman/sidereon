@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod atmosphere_certificate;
 #[cfg(all(test, sidereon_repo_tests))]
 mod broadcast_certificate;
+mod broadcast_source;
 #[cfg(all(test, sidereon_repo_tests))]
 mod centre_certificate;
 mod config;
@@ -93,6 +94,11 @@ pub(crate) mod rtklib;
 mod source;
 mod stiff_lsq;
 use crate::astro::math::robust::{huber_weight, mad_scale, RobustError};
+pub use crate::ephemeris_types::{
+    BroadcastIonosphere, ClockRelativity, KlobucharArea, KlobucharCoeffs, NavicL1Klobuchar,
+    PositionClock, PositionClockGroupDelay, PositionOptionalClock, PseudorangeCode,
+    RtklibPlacedSatellite, RtklibPreciseState,
+};
 pub use config::{
     BROADCAST_IONOSPHERE_ERROR_FACTOR, CODE_BIAS_ERROR_M, CODE_PHASE_ERROR_RATIO, DEFAULT_HUBER_K,
     DEFAULT_ROBUST_MAX_OUTER, DEFAULT_ROBUST_OUTER_TOL_M, DEFAULT_ROBUST_SCALE_FLOOR_M,
@@ -105,16 +111,13 @@ pub use fallback::{
     solve_broadcast, solve_with_fallback, solve_with_fallback_with_options, BroadcastReason,
     FallbackError, FallbackOptions, FallbackPolicyError, FixSource, SourcedSolution,
 };
+pub use ionosphere::AppliedIonosphere;
 #[cfg(test)]
 pub(crate) use ionosphere::MISSING_GPS_SET;
 pub(crate) use ionosphere::{ionosphere_for, is_missing_gps_set, Prepared, SppIonosphere};
-pub use ionosphere::{AppliedIonosphere, BroadcastIonosphere, KlobucharArea, NavicL1Klobuchar};
 pub(crate) use nequick_memo::KeepDelays;
 pub use nequick_source::NequickGArithmeticSource;
-pub use source::{
-    ClockRelativity, EphemerisSource, PositionClock, PositionClockGroupDelay,
-    PositionOptionalClock, RtklibPlacedSatellite, RtklibPreciseState,
-};
+pub use source::EphemerisSource;
 pub(crate) use source::{TransmitStateMemo, Ut1Tracked, Ut1TrackedSource};
 
 pub use crate::constants::{C_M_S, F_L1_HZ, OMEGA_E_DOT_RAD_S};
@@ -123,7 +126,8 @@ use crate::estimation::recipe::{
     EstimationRecipe, FrameRecipe, RangeRecipe, SagnacRecipe, SolverRecipe,
 };
 use crate::estimation::substrate::frames::{
-    az_el_from_ecef, geodetic_from_ecef, rtklib_range_and_los, ReceiverFrameMemo,
+    az_el_from_ecef, geodetic_from_ecef, rtklib_range_and_los,
+    rtklib_sees_every_satellite_overhead, ReceiverFrameMemo,
 };
 use crate::estimation::substrate::parameters::ParameterLayout;
 use crate::estimation::substrate::range::{geometric_range, rotate_transmit_satellite};
@@ -190,7 +194,7 @@ pub(crate) fn spp_iono_frequency_hz(
         _ => carrier_frequency_hz(sat.system),
     }
 }
-use crate::constants::{MEAN_EARTH_RADIUS_M, WGS84_A_M, WGS84_F};
+use crate::constants::MEAN_EARTH_RADIUS_M;
 const PI: f64 = std::f64::consts::PI;
 
 /// Canonical light-time convergence tolerance (s). The canonical range recipe
@@ -678,39 +682,6 @@ impl Default for Corrections {
     }
 }
 
-/// Broadcast Klobuchar coefficients for the ionosphere term.
-///
-/// Eight zeros state no set: a solve then takes that of the navigation product.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct KlobucharCoeffs {
-    /// Cosine-amplitude polynomial coefficients (a0..a3).
-    pub alpha: [f64; 4],
-    /// Period polynomial coefficients (b0..b3).
-    pub beta: [f64; 4],
-}
-
-impl KlobucharCoeffs {
-    /// No set: eight zeros, as in [`SolveInputs::default`].
-    pub const UNSTATED: Self = Self {
-        alpha: [0.0; 4],
-        beta: [0.0; 4],
-    };
-
-    /// The GPS coefficients of 2004-01-01, which RTKLIB `ionmodel` uses where it has no
-    /// set. For a solve without a navigation product they are an average ionosphere,
-    /// not that of the day: at three stations they moved the position by up to 7.2 m
-    /// from the solve with the broadcast set.
-    pub const GPS_2004_01_01: Self = Self {
-        alpha: crate::ionex::GPS_KLOBUCHAR_2004_01_01.alpha,
-        beta: crate::ionex::GPS_KLOBUCHAR_2004_01_01.beta,
-    };
-
-    /// Whether this is no set: eight zeros, or values whose squares are all zero.
-    pub(crate) fn is_unstated(&self) -> bool {
-        crate::ionex::is_zero_klobuchar(&self.alpha, &self.beta)
-    }
-}
-
 /// Surface meteorology for the troposphere term. [`SurfaceMet::default`] states none.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceMet {
@@ -1113,36 +1084,6 @@ pub enum QzssClock {
     /// QZSS pseudoranges take a receiver clock of their own, estimated as the clock
     /// of another system is.
     Separate,
-}
-
-/// Which code an SPP solve's pseudoranges are, which decides whether the broadcast
-/// single-frequency group delay (TGD, BGD) applies. RTKLIB `pntpos` `prange` subtracts it
-/// from a single-frequency pseudorange. For BeiDou the broadcast clock refers
-/// to B3I, so the ionosphere-free code also needs its combined group delay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PseudorangeCode {
-    /// A single-frequency code (L1 C/A, E1, B1I): the group delay applies.
-    #[default]
-    SingleFrequency,
-    /// The ionosphere-free combination, using B1I/B3I for BeiDou by default.
-    IonosphereFree,
-}
-
-impl PseudorangeCode {
-    /// Delay of the standard code relative to the source clock, in the same
-    /// units as its stated first-frequency delay. BeiDou B3I defines the
-    /// broadcast clock datum and has zero delay.
-    pub(crate) fn group_delay(self, system: GnssSystem, delay: Option<f64>) -> Option<f64> {
-        match self {
-            Self::SingleFrequency => delay,
-            Self::IonosphereFree if system == GnssSystem::BeiDou => delay.map(|b1| {
-                let ratio = crate::constants::F_B1I_HZ / crate::constants::F_B3I_HZ;
-                let gamma = ratio * ratio;
-                gamma * b1 / (gamma - 1.0)
-            }),
-            Self::IonosphereFree => None,
-        }
-    }
 }
 
 impl Default for SolveInputs {
@@ -1830,43 +1771,6 @@ impl RtklibPlacementQueryMemo {
         entry.transmit_epoch = Some((placement_clock_bits, transmit_epoch.clone()));
         Some(transmit_epoch)
     }
-}
-
-/// Whether RTKLIB `satazel` puts every satellite at the zenith for a receiver at
-/// `rx_ecef_m`: it does where the RTKLIB `ecef2pos` height is at or below
-/// `-RE_WGS84`, taking azimuth `0` and elevation `pi / 2`, so a solve started from
-/// the all-zero initial guess keeps every satellite through the elevation mask on
-/// its first pass.
-///
-/// That height reaches `-RE_WGS84` only at the geocentre itself. Where
-/// `|z| < 1e-4 m` the `ecef2pos` loop does not run, `v` stays `RE_WGS84` and the
-/// height is `sqrt(x^2 + y^2 + z^2) - RE_WGS84`, which rounds to `-RE_WGS84` only
-/// for a distance below half an ulp of `RE_WGS84`, about `4.7e-10 m`. Where
-/// `|z| >= 1e-4 m` near the geocentre the loop runs to `sin(lat) = +-1`,
-/// `v = RE_WGS84 / sqrt(1 - e2)` and `|z| = |z_0| + v e2`, a height of about
-/// `|z_0| - b`, near `-6_356_752 m`. Any position more than 1 m from the geocentre
-/// is therefore outside, and within 1 m the `ecef2pos` arithmetic is run as
-/// written.
-pub(crate) fn rtklib_sees_every_satellite_overhead(rx_ecef_m: [f64; 3]) -> bool {
-    let r2 = rx_ecef_m[0] * rx_ecef_m[0] + rx_ecef_m[1] * rx_ecef_m[1];
-    if r2 + rx_ecef_m[2] * rx_ecef_m[2] > 1.0 {
-        return false;
-    }
-    // RTKLIB `ecef2pos`, height only, in its operation order.
-    let e2 = WGS84_F * (2.0 - WGS84_F);
-    let mut z = rx_ecef_m[2];
-    let mut zk = 0.0_f64;
-    let mut v = WGS84_A_M;
-    while (z - zk).abs() >= 1.0e-4 {
-        zk = z;
-        let sinp = z / (r2 + z * z).sqrt();
-        v = WGS84_A_M / (1.0 - e2 * sinp * sinp).sqrt();
-        z = rx_ecef_m[2] + v * e2 * sinp;
-    }
-    let height_m = (r2 + z * z).sqrt() - v;
-    // RTKLIB `satazel` computes the angles only where `pos[2] > -RE_WGS84`, which
-    // a NaN height fails as well.
-    height_m.is_nan() || height_m <= -WGS84_A_M
 }
 
 /// Build the per-satellite predicted pseudorange using the operation order
@@ -5950,12 +5854,8 @@ fn spp_position_covariance(
 /// Run SPP under the public API's language-independent validation/orchestration
 /// policy.
 ///
-/// Thin compatibility wrapper over the runtime strategy selector
-/// ([`crate::estimation::strategies::estimate`]): it drives the shared
-/// per-technique implementation `run` under the SPP reference strategy, which
-/// resolves to the SPP reference recipe. The reference strategy always yields an
-/// SPP solution or an SPP error, so the result is bit-identical to the recipe
-/// driving `run` directly.
+/// Uses the same measurement and solver recipe as
+/// [`crate::estimation::strategies::estimate`] with the SPP reference strategy.
 ///
 /// If a coarse search accepts no start, the error is the limit that refused the first
 /// fix a limit refused, starting with that of the initial guess. If no limit refused
@@ -5970,24 +5870,14 @@ pub fn solve_with_policy(
     policy: SolvePolicy,
 ) -> Result<ReceiverSolution, SolvePolicyError> {
     use crate::estimation::recipe::StrategyId;
-    use crate::estimation::strategies::{
-        estimate, EstimateError, EstimateInput, EstimateOptions, EstimateOutput,
-    };
-    match estimate(
-        EstimateInput::Spp {
-            eph,
-            inputs,
-            with_geodetic,
-            policy,
-        },
-        EstimateOptions::new(StrategyId::spp_reference()),
-    ) {
-        Ok(EstimateOutput::Spp(solution)) => Ok(*solution),
-        Err(EstimateError::Spp(error)) => Err(error),
-        Ok(_) | Err(_) => {
-            unreachable!("the SPP reference strategy yields an SPP solution or an SPP error")
-        }
-    }
+    run(
+        StrategyId::spp_reference(),
+        &EstimationRecipe::spp(),
+        eph,
+        inputs,
+        with_geodetic,
+        policy,
+    )
 }
 
 /// Solve a batch of independent SPP epochs against a shared ephemeris, serially.

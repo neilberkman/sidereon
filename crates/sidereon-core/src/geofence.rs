@@ -6,7 +6,10 @@
 
 use crate::astro::math::special::erf;
 use crate::dop::{self, PositionCovariance};
-use crate::error_metrics::{self, PercentileRadius};
+use crate::error_metrics::{
+    metrics_from_ecef_covariance_m2, metrics_from_enu_covariance_m2,
+    metrics_from_position_covariance, ErrorMetricsError, PercentileRadius,
+};
 use crate::frame::Wgs84Geodetic;
 use crate::geodesic::{geodesic_direct, geodesic_inverse, GeodesicError};
 
@@ -126,7 +129,7 @@ pub enum GeofenceError {
     Dop(#[from] dop::DopError),
     /// Covariance or percentile radius validation failed.
     #[error("uncertainty validation failed")]
-    ErrorMetrics(error_metrics::ErrorMetricsError),
+    ErrorMetrics(ErrorMetricsError),
 }
 
 /// Geodesic polygon fence on WGS84.
@@ -945,13 +948,12 @@ fn uncertainty_to_enu_m2(
 ) -> Result<[[f64; 3]; 3], GeofenceError> {
     if let PositionUncertainty::EcefCovarianceM2(covariance) = uncertainty {
         let rotated = dop::rotate_covariance_ecef_to_enu_m2(covariance, position)?;
-        error_metrics::metrics_from_ecef_covariance_m2(covariance, position)
+        metrics_from_ecef_covariance_m2(covariance, position)
             .map_err(GeofenceError::ErrorMetrics)?;
         return Ok(rotated);
     }
     if let PositionUncertainty::PositionCovariance(covariance) = uncertainty {
-        error_metrics::metrics_from_position_covariance(&covariance)
-            .map_err(GeofenceError::ErrorMetrics)?;
+        metrics_from_position_covariance(&covariance).map_err(GeofenceError::ErrorMetrics)?;
         return Ok(covariance.enu_m2);
     }
     let covariance = match uncertainty {
@@ -969,8 +971,7 @@ fn uncertainty_to_enu_m2(
             })?
         }
     };
-    error_metrics::metrics_from_enu_covariance_m2(covariance)
-        .map_err(GeofenceError::ErrorMetrics)?;
+    metrics_from_enu_covariance_m2(covariance).map_err(GeofenceError::ErrorMetrics)?;
     Ok(covariance)
 }
 
@@ -1086,7 +1087,7 @@ fn horizontal_eigen(covariance: [[f64; 3]; 3]) -> Result<HorizontalEigen, Geofen
     let scale = major.abs().max(minor.abs()).max(1.0);
     if !major.is_finite() || !minor.is_finite() || minor < -scale * PSD_REL_TOL {
         return Err(GeofenceError::ErrorMetrics(
-            error_metrics::ErrorMetricsError::NotPositiveSemidefinite,
+            ErrorMetricsError::NotPositiveSemidefinite,
         ));
     }
     let angle = if root == 0.0 {

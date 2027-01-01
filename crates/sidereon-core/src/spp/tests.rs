@@ -4230,10 +4230,8 @@ fn policy_coarse_search_recovers_esbc_cold_start() {
     assert!(sol.geodetic.is_some(), "geodetic output was requested");
 }
 
-/// The P4 runtime selector dispatches the SPP reference strategy to the same
-/// `solve_with_policy` entry point, so `estimate` produces a bit-identical
-/// `ReceiverSolution`. This is the behavior-preserving proof for the facade: no
-/// new numerics, only selection plus a verbatim forward.
+/// The SPP reference strategy and `solve_with_policy` pass the same recipe
+/// to the same runner and must produce identical receiver solutions.
 #[test]
 fn estimate_spp_reference_matches_solve_with_policy_bit_for_bit() {
     use crate::estimation::{

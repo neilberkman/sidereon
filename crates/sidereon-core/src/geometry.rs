@@ -1,6 +1,6 @@
 //! GNSS geometry primitives.
 
-pub(crate) mod range;
+use crate::sagnac as range;
 
 use crate::astro::frames::transforms::itrs_to_geodetic_compute;
 use std::collections::{BTreeMap, BTreeSet};

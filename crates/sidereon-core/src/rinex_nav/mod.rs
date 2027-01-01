@@ -34,7 +34,16 @@ pub(crate) use store::{
     ephpos_stepped_query, exact_record_deltas, keplerian_health_excluded, keplerian_record_state,
     record_deltas_at_j2000_s, ura_variance_m2,
 };
+pub(crate) use store::{
+    exact_selection_epoch, BroadcastSelectionError, BroadcastSelectionRequest, SelectionEpoch,
+};
 pub use store::{BroadcastSelectionPolicy, BroadcastStore, NavMessagePreference};
+
+/// Broadcast navigation ephemeris store selected by satellite and query epoch.
+///
+/// The underlying implementation type is `BroadcastStore`; the public alias
+/// names the role rather than the storage detail.
+pub type BroadcastEphemeris = BroadcastStore;
 
 mod write;
 pub use write::{encode_nav, encode_nav_file, NavWriteError};

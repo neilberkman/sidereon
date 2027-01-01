@@ -3,8 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ambiguity::AmbiguityId;
+use crate::astro::frames::transforms::geodetic_from_ecef_proj;
 use crate::astro::math::linear::{invert_matrix_last_tie, matmul, matrix_sub, transpose};
+use crate::dop::DopError;
+use crate::error_metrics::{
+    metrics_from_ecef_covariance_m2, ErrorMetricsError, PositionErrorMetrics,
+};
 use crate::estimation::recipe::NormalRecipe;
+use crate::frame::Wgs84Geodetic;
 use crate::observables::ObservableEphemerisSource;
 use crate::validate;
 
@@ -201,6 +207,34 @@ pub struct KinematicEpochSolution {
     pub unplaced_observations: Vec<UnplacedObservation>,
     /// Per-epoch filter status.
     pub status: KinematicEpochStatus,
+}
+
+/// Compute all metrics from a kinematic PPP epoch solution.
+///
+/// The solution covariance is stored in ECEF square metres. The receiver
+/// position is converted to WGS84 geodetic coordinates for the ENU rotation.
+pub fn metrics_from_kinematic_solution(
+    solution: &KinematicEpochSolution,
+) -> Result<PositionErrorMetrics, ErrorMetricsError> {
+    let [lon_deg, lat_deg, height_m] = geodetic_from_ecef_proj(
+        solution.position_m[0],
+        solution.position_m[1],
+        solution.position_m[2],
+    )
+    .map_err(|_| {
+        ErrorMetricsError::Rotation(DopError::InvalidInput {
+            field: "position_m",
+            reason: "geodetic conversion failed",
+        })
+    })?;
+    let receiver = Wgs84Geodetic::new(lat_deg.to_radians(), lon_deg.to_radians(), height_m)
+        .map_err(|_| {
+            ErrorMetricsError::Rotation(DopError::InvalidInput {
+                field: "position_m",
+                reason: "geodetic conversion failed",
+            })
+        })?;
+    metrics_from_ecef_covariance_m2(solution.position_covariance_m2, receiver)
 }
 
 impl Default for KinematicConfig {

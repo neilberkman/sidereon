@@ -15,12 +15,13 @@
 //! order (the SPP trust-region [`crate::estimation::recipe::SolverRecipe`] via
 //! `spp::solve_with_solver`, the RTK/PPP normal-equation
 //! [`crate::estimation::recipe::NormalRecipe`] via the shared
-//! `super::substrate::normal::NormalAssembler`). The old public entry points
-//! (`spp::solve_with_policy`, `rtk_filter::solve_float_baseline` /
-//! `solve_fixed_baseline_validated`, `precise_positioning::solve_float_epochs` /
-//! `solve_fixed_from_float`) are now thin compatibility wrappers that call
-//! [`estimate`] under their reference strategy. For a reference recipe every
-//! selected operation order equals the value the legacy path hard-coded, so
+//! `super::substrate::normal::NormalAssembler`). The RTK entry points
+//! (`solve_float_baseline` and `solve_fixed_baseline_validated`) and the static PPP
+//! entry points (`solve_float_epochs` and `solve_fixed_from_float`) call
+//! [`estimate`] with their reference strategies. The SPP entry point
+//! `solve_with_policy` passes its reference recipe directly to `spp::run`.
+//!
+//! A reference recipe preserves the original order of operations, so
 //! results are bit-identical and existing 0-ULP goldens are unchanged, with one
 //! exception: the static PPP reference path now eliminates per-epoch receiver
 //! clocks from the normal equations (pinned equivalent to the unreduced dense
@@ -191,8 +192,7 @@ impl EstimateInput<'_> {
 /// pointer-sized regardless of which technique ran.
 #[derive(Debug, Clone)]
 pub enum EstimateOutput {
-    /// Successful SPP result produced by `spp::run` and boxed for the unified
-    /// output enum; the SPP compatibility wrapper unwraps this variant.
+    /// Successful SPP result produced by `spp::run`.
     Spp(Box<ReceiverSolution>),
     /// Successful static RTK float result produced by `rtk_filter::run_float`.
     RtkFloat(Box<FloatBaselineSolution>),
@@ -238,8 +238,7 @@ pub enum EstimateError {
         /// recipe.
         technique: Technique,
     },
-    /// Error returned by the SPP runner and preserved for the compatibility
-    /// wrapper.
+    /// Error returned by the SPP runner.
     Spp(SolvePolicyError),
     /// Error returned by the static RTK float runner and preserved for the
     /// compatibility wrapper.

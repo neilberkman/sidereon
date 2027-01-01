@@ -81,8 +81,9 @@
 //! Fetching SP3/clock products or collecting the navigation message is a
 //! per-binding concern.
 
-use crate::ephemeris::{BroadcastEphemeris, Sp3};
 use crate::estimation::recipe::StrategyId;
+use crate::rinex_nav::BroadcastEphemeris;
+use crate::sp3::Sp3;
 use crate::staleness::{select_sp3, SelectionError, StalenessMetadata, StalenessPolicy};
 
 use super::ionosphere::receive_gpst_j2000_s;

@@ -587,7 +587,7 @@ fn known_position_speed(velocity: [f64; 3]) -> f64 {
     if speed.is_finite() && (speed != 0.0 || velocity == [0.0; 3]) {
         speed
     } else {
-        crate::orbit_scoring::scaled_norm3(velocity)
+        crate::astro::local_orbital_frame::scaled_norm3(velocity)
     }
 }
 
