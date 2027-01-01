@@ -13,19 +13,23 @@ repository = "https://github.com/neilberkman/sidereon"
 keywords = ["gnss", "astrodynamics", "sp3", "positioning", "propagation"]
 categories = ["science", "simulation"]
 
-# Committed parity/test fixtures (vendored SP3/RINEX/ANTEX products and hex-float
-# golden vectors) plus the dev-only Vallado C++ SGP4 oracle back the crate's own
-# 0-ULP tests; consumers do not need them, so they are kept out of any future
-# published tarball. Clone the git repo to run the parity suite.
+# The published package holds the library, its licenses and notices, the interface
+# tables and cases (`interface/`) and the SP3 vectors (`golden/`). Tests with their
+# fixtures, benchmarks, the example, generators and the changelog stay in the git
+# repository. `scripts/check-package.py` checks the content and the size.
 exclude = [
-    "tests/fixtures/**",
-    # hotpath is a dev-only benchmark that compile-time-embeds trimmed test
-    # fixtures (kept out of the tarball above); consumers do not need it.
-    "benches/hotpath.rs",
-    "tests/cpp/**",
-    "tests/sgp4_diagnostic.rs",
-    # Fixture generators and the RTKLIB oracle harness rebuild committed goldens.
+    "tests/**",
+    "benches/**",
+    "examples/**",
     "fixtures-generators/**",
+    "CHANGELOG.md",
+    # Modules that only a test build compiles.
+    "src/**/tests.rs",
+    "src/**/tests/**",
+    "src/**/*_tests.rs",
+    "src/test_*.rs",
+    "src/measurement_oracle.rs",
+    "src/spp/*_certificate.rs",
 ]
 
 [dependencies]
@@ -68,7 +72,8 @@ libc = "0.2"
 workspace = true
 
 [build-dependencies]
-cc = "1"
+# Only the test-only `sgp4-debug-oracle` feature compiles C++.
+cc = { version = "1", optional = true }
 
 [dev-dependencies]
 flate2 = "1"
@@ -123,7 +128,7 @@ mmap = ["dep:memmap2"]
 # Test-only oracle. Compiles the Vallado C++ reference via cc and exposes it to
 # the test suite for field-level diffing against the pure-Rust SGP4 port. Not
 # part of the public API. Off by default.
-sgp4-debug-oracle = []
+sgp4-debug-oracle = ["dep:cc"]
 # Test-only exact-cache crash/barrier instrumentation. Off by default so an
 # installed library never reacts to the integration suite's environment
 # variables. The crate's own tests enable it through the dev-dependency on itself.

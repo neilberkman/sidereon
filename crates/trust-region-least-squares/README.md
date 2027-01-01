@@ -40,7 +40,8 @@ which defaults to SciPy's column-major two-point Jacobian.
 
 ## Reference fixtures
 
-The generators in `fixtures-generators` write the fixtures in `tests/fixtures`.
+The tests, their fixtures and the generators are in the
+[git repository](https://github.com/neilberkman/sidereon) and not in the published crate. The generators in `fixtures-generators` write the fixtures in `tests/fixtures`.
 Those that call SciPy 1.18.0 and NumPy 2.5.5 run through
 `fixtures-generators/run_netlib_reference.sh`, which selects netlib BLAS and
 LAPACK 3.12.1 and preloads the portable libm. Each such fixture records the

@@ -13,11 +13,17 @@ repository = "https://github.com/neilberkman/sidereon"
 keywords = ["least-squares", "optimization", "trust-region", "scipy", "numerical"]
 categories = ["mathematics", "science", "algorithms"]
 
-# Keep the published package small and source-only: the Python fixture/bench
-# generators are shipped for provenance, but their virtualenv (hundreds of MB of
-# binaries) and any local criterion output must never be packaged.
+# The published package holds what a build of the library reads and its licenses.
+# Tests, benchmarks, the Python generators and the changelog stay in the git
+# repository.
 exclude = [
-    "fixtures-generators/.venv",
+    "tests/**",
+    "benches/**",
+    "fixtures-generators/**",
+    "scripts/**",
+    "CHANGELOG.md",
+    # Unit tests in a file of their own, behind `cfg(test)`.
+    "src/**/*_tests.rs",
     "target",
 ]
 

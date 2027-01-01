@@ -14,11 +14,12 @@ fn main() {
 
     configure_repo_tests();
 
-    let oracle_enabled = std::env::var("CARGO_FEATURE_SGP4_DEBUG_ORACLE").is_ok();
-    if !oracle_enabled {
-        return;
-    }
+    #[cfg(feature = "sgp4-debug-oracle")]
+    build_sgp4_oracle();
+}
 
+#[cfg(feature = "sgp4-debug-oracle")]
+fn build_sgp4_oracle() {
     // The Vallado C++ source lives only in the git checkout - it is excluded
     // from the published tarball to keep the crate pure-Rust at the surface.
     // If a user enables `--features sgp4-debug-oracle` on a tarball-installed
@@ -109,6 +110,7 @@ fn configure_repo_tests() {
     }
 }
 
+#[cfg(feature = "sgp4-debug-oracle")]
 fn link_cpp_runtime_for_target() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_vendor = std::env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
@@ -123,6 +125,7 @@ fn link_cpp_runtime_for_target() {
     println!("cargo:rustc-link-lib=dylib={runtime}");
 }
 
+#[cfg(feature = "sgp4-debug-oracle")]
 fn cpp_runtime_for_target(os: &str, vendor: &str, env: &str) -> Option<&'static str> {
     if env == "msvc" {
         None
