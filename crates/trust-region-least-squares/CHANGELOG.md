@@ -4,6 +4,10 @@ All notable changes to `trust-region-least-squares` are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- The published crate is 0.2 MB, where 0.16.0 was 1.5 MB. It leaves out tests, benchmarks, generators and this changelog, which are in the git repository. The library is the same.
+
 ## [0.16.0] - 2026-12-30
 
 ### Added

@@ -3,9 +3,8 @@
 The complete engine behind [`sidereon`](https://crates.io/crates/sidereon): satellite
 propagation and observation plus GNSS positioning, in one pure-Rust crate. It is the fold
 of the propagation and GNSS layers. The GNSS layer is always present in this
-single complete crate. The published crate excludes `tests/fixtures`, so `cargo test` on a
-crates.io tarball runs a subset; 44 tests are gated on `cfg(sidereon_repo_tests)`, and the full
-suite requires the repository.
+single complete crate. The published crate leaves out tests, benchmarks, the example and the
+changelog; they are in the [git repository](https://github.com/neilberkman/sidereon).
 
 ## Propagation and observation
 
@@ -24,9 +23,8 @@ suite requires the repository.
 - **Geometry and events:** topocentric look angles, pass prediction, eclipse/shadow
   geometry, and eclipse seasons with the shadow crossing of each revolution.
 - **Conjunctions:** close-approach screening, collision probability, and RTN-frame covariance.
-- **I/O:** TLE, CCSDS Orbit Mean-Elements Message / OMM (KVN, XML, and JSON; JSON behind the
-  default-on `json` feature), and CCSDS Conjunction Data Message / CDM (KVN and XML). An OMM
-  drives SGP4 bit-identically (0 ULP) to the equivalent TLE.
+- **I/O:** TLE, CCSDS Orbit Mean-Elements Message / OMM (KVN, XML, and JSON), and
+  CCSDS Conjunction Data Message / CDM (KVN and XML). An OMM drives SGP4 bit-identically (0 ULP) to the equivalent TLE.
 
 ## GNSS positioning
 

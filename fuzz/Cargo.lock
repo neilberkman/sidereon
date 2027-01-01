@@ -470,7 +470,6 @@ name = "sidereon-core"
 version = "4.17.0"
 dependencies = [
  "approx",
- "cc",
  "getrandom 0.2.17",
  "libc",
  "libm",

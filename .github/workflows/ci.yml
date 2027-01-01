@@ -82,6 +82,11 @@ jobs:
         run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      # Builds the published crates from their packed files, as crates.io users do.
+      - name: Package
+        run: |
+          cargo package --locked -p trust-region-least-squares -p sidereon-core -p sidereon
+          python3 scripts/check-package.py
 
   msrv:
     name: MSRV (Rust 1.89)
