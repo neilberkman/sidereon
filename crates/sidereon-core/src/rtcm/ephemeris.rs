@@ -264,7 +264,7 @@ impl GpsEphemeris {
     pub fn satellite(&self) -> Result<GnssSatelliteId> {
         if (DF009_FIRST_SBAS_ID..=DF009_LAST_ID).contains(&self.satellite_id) {
             let broadcast_prn = u16::from(self.satellite_id) + DF009_SBAS_PRN_OFFSET;
-            return crate::sbas::store::sbas_prn_to_sat(broadcast_prn).ok_or_else(|| {
+            return crate::sbas_id::sbas_prn_to_sat(broadcast_prn).ok_or_else(|| {
                 RtcmConversionError::SbasPrnOutsideWindow {
                     value: self.satellite_id,
                     broadcast_prn,

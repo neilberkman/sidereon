@@ -76,7 +76,7 @@ pub use ocean::{
 pub use ocean_rtklib::ocean_tide_loading_rtklib;
 pub use pole::solid_earth_pole_tide;
 
-use crate::astro::bodies::{sun_moon_ecef_with_polar_motion, SunMoonError};
+use crate::astro::bodies::sun_moon::{sun_moon_ecef_with_polar_motion, SunMoonError};
 use crate::astro::constants::models::iers::SOLID_TIDE_EARTH_RADIUS_M;
 use crate::astro::constants::time::{
     DAYS_PER_JULIAN_CENTURY, J2000_JD, SECONDS_PER_DAY, TT_MINUS_TAI_S,

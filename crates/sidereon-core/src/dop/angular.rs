@@ -7,7 +7,7 @@ use num_traits::{Signed, ToPrimitive};
 
 use super::{exact_integer, Dop};
 use crate::astro::math::dyadic::{sqrt_ratio, BINARY64_SHIFT};
-use crate::astro::relative::phase_sin_cos;
+use crate::astro::math::phase::phase_sin_cos;
 
 const PERMUTATIONS: [([usize; 3], i32); 6] = [
     ([0, 1, 2], 1),

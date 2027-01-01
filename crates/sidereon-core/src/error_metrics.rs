@@ -4,12 +4,11 @@
 //! and report standard radial accuracy scalars. No covariance estimation is
 //! performed here.
 
-use crate::astro::frames::transforms::geodetic_from_ecef_proj;
 use crate::astro::math::special::{erf, erfc};
 use crate::dop::{self, DopError};
 use crate::frame::Wgs84Geodetic;
 use crate::integrity::{self, erfc_inv, IntegrityError};
-use crate::precise_positioning::KinematicEpochSolution;
+pub use crate::precise_positioning::kinematic::metrics_from_kinematic_solution;
 
 const PSD_DIAGONAL_EPS: f64 = 1.0e-15;
 const PSD_MINOR_EPS: f64 = 1.0e-12;
@@ -255,34 +254,6 @@ pub fn metrics_from_position_covariance(
     covariance: &dop::PositionCovariance,
 ) -> Result<PositionErrorMetrics, ErrorMetricsError> {
     metrics_from_rotated_enu_covariance_m2(covariance.enu_m2)
-}
-
-/// Compute all metrics from a kinematic PPP epoch solution.
-///
-/// The solution covariance is stored in ECEF square metres. The receiver
-/// position is converted to WGS84 geodetic coordinates for the ENU rotation.
-pub fn metrics_from_kinematic_solution(
-    solution: &KinematicEpochSolution,
-) -> Result<PositionErrorMetrics, ErrorMetricsError> {
-    let [lon_deg, lat_deg, height_m] = geodetic_from_ecef_proj(
-        solution.position_m[0],
-        solution.position_m[1],
-        solution.position_m[2],
-    )
-    .map_err(|_| {
-        ErrorMetricsError::Rotation(DopError::InvalidInput {
-            field: "position_m",
-            reason: "geodetic conversion failed",
-        })
-    })?;
-    let receiver = Wgs84Geodetic::new(lat_deg.to_radians(), lon_deg.to_radians(), height_m)
-        .map_err(|_| {
-            ErrorMetricsError::Rotation(DopError::InvalidInput {
-                field: "position_m",
-                reason: "geodetic conversion failed",
-            })
-        })?;
-    metrics_from_ecef_covariance_m2(solution.position_covariance_m2, receiver)
 }
 
 /// Horizontal one-sigma ellipse from an ENU covariance in square metres.

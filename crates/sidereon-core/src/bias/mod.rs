@@ -5254,7 +5254,7 @@ pub fn bias_epoch_instant(epoch: BiasEpoch, scale: TimeScale) -> Result<Instant,
 /// anchor after the insertion boundary, with a residual in days. Preserve both
 /// parts when passing a leap label to a time-scale conversion.
 pub fn civil_datetime_instant(
-    epoch: crate::ppp_corrections::CivilDateTime,
+    epoch: crate::astro::time::label_civil::CivilDateTime,
     scale: TimeScale,
 ) -> Result<Instant, BiasError> {
     let second_policy = match scale {

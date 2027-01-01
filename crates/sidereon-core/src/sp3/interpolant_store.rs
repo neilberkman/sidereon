@@ -62,9 +62,6 @@ use crate::astro::time::{ExactEpoch, ExactEpochQuery, RtklibEpoch};
 use crate::constants::{KM_TO_M, US_TO_S};
 use crate::frame::ItrfPositionM;
 use crate::id::{GnssSatelliteId, GnssSystem};
-use crate::observables::{
-    ObservableEphemerisSource, ObservableState, ObservableStateBatch, ObservablesError,
-};
 use crate::sp3::interp::{
     interpolate_sample_position, query_minus_node_cmp, sample_state, sample_variance_m2,
     ClockSplineArc, Sp3InterpolationOptions, DEFAULT_GAP_THRESHOLD_FACTOR,
@@ -940,7 +937,7 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
         &self,
         sat: GnssSatelliteId,
         epoch: RtklibEpoch,
-    ) -> Option<crate::spp::RtklibPreciseState> {
+    ) -> Option<crate::ephemeris_types::RtklibPreciseState> {
         let MmapBacking::Product(product) = &self.backing else {
             return None;
         };
@@ -1355,91 +1352,6 @@ impl<'a> MmapPreciseEphemerisInterpolant<'a> {
             }
         };
         self.within_records(sat, query, split_rounding_s, state)
-    }
-
-    /// ECEF states for parallel satellite and epoch arrays.
-    pub fn observable_states_at_j2000_s(
-        &self,
-        satellites: &[GnssSatelliteId],
-        epochs_j2000_s: &[f64],
-    ) -> core::result::Result<ObservableStateBatch, ObservablesError> {
-        crate::observables::observable_states_at_j2000_s(self, satellites, epochs_j2000_s)
-    }
-
-    /// ECEF states for many satellites at one shared epoch.
-    pub fn observable_states_at_shared_j2000_s(
-        &self,
-        satellites: &[GnssSatelliteId],
-        epoch_j2000_s: f64,
-    ) -> ObservableStateBatch {
-        crate::observables::observable_states_at_shared_j2000_s(self, satellites, epoch_j2000_s)
-    }
-}
-
-impl ObservableEphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
-    fn observable_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
-        Some(self.time_scale())
-    }
-
-    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
-        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
-    }
-
-    fn allows_extrapolation(&self) -> bool {
-        self.interpolation_options().extrapolate()
-    }
-
-    fn observable_state_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> core::result::Result<ObservableState, ObservablesError> {
-        let state = self
-            .state_at_j2000_seconds(sat, t_j2000_s)
-            .map_err(ObservablesError::Ephemeris)?;
-        Ok(ObservableState {
-            position_ecef_m: state.position.as_array(),
-            clock_s: state.clock_s,
-        })
-    }
-
-    /// The `peph2pos` relativistic term for the product clock this source returns.
-    fn clock_relativity_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> crate::spp::ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
-            self.position_after_ephpos_step(sat, t_j2000_s)
-        })
-    }
-
-    /// The `peph2pos` satellite velocity: the positions at `t_j2000_s` and 1 ms later,
-    /// differenced over 1 ms.
-    fn velocity_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> Option<core::result::Result<[f64; 3], ObservablesError>> {
-        Some(
-            crate::sp3::peph2pos_velocity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
-                self.position_after_ephpos_step(sat, t_j2000_s)
-            })
-            .map_err(ObservablesError::Ephemeris),
-        )
-    }
-
-    fn velocity_selected_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &crate::astro::time::ExactEpochQuery,
-        _selection_j2000_s: f64,
-    ) -> core::result::Result<[f64; 3], ObservablesError> {
-        crate::sp3::peph2pos_velocity(self.state_at_epoch_query(sat, epoch), || {
-            self.position_after_ephpos_step_at_epoch_query(sat, epoch)
-        })
-        .map_err(ObservablesError::Ephemeris)
-        .and_then(crate::observables::validated_velocity)
     }
 }
 

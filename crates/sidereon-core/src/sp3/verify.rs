@@ -3,8 +3,12 @@
 //! See [`Sp3::position_at_j2000_seconds`](crate::sp3::Sp3::position_at_j2000_seconds)
 //! for the position, clock and coverage rules of parsed products.
 
+#[cfg(test)]
 use crate::id::GnssSatelliteId;
-use crate::observables::{refuses_extrapolation, ObservableEphemerisSource, ObservablesError};
+#[cfg(test)]
+use crate::observables::{
+    precise::compare_position_series, ObservableEphemerisSource, ObservablesError,
+};
 
 /// One epoch of a supplied reference series to compare against.
 ///
@@ -57,88 +61,6 @@ pub struct InterpolationComparison {
     /// Largest absolute clock difference over epochs where both clocks exist,
     /// seconds; `None` if no epoch had both.
     pub max_abs_clock_diff_s: Option<f64>,
-}
-
-/// Compare sidereon's interpolation of `sat` against a supplied `reference`
-/// series, reporting per-epoch and aggregate divergence.
-///
-/// The source is any [`ObservableEphemerisSource`] (a parsed [`crate::sp3::Sp3`]
-/// or a sample-backed [`crate::sp3::PreciseEphemerisSamples`]); it is evaluated
-/// at each `reference[i].query_j2000_s` and differenced against
-/// `reference[i]`. This lets a consumer migrating from another SP3 interpolator
-/// validate the divergence per epoch (largest mid-interval, ~0 at nodes) instead
-/// of guessing it.
-///
-/// The first epoch the source cannot evaluate (out of coverage, unknown
-/// satellite, non-finite query) aborts with that [`ObservablesError`]; supply
-/// in-coverage epochs. An epoch before the first or after the last record of `sat` is
-/// out of coverage ([`crate::Error::EpochOutOfRange`]), unless the options of the
-/// source state that it extrapolates
-/// ([`ObservableEphemerisSource::allows_extrapolation`]). An empty `reference` yields an empty, zero-valued report.
-pub fn compare_position_series(
-    source: &dyn ObservableEphemerisSource,
-    sat: GnssSatelliteId,
-    reference: &[ReferenceState],
-) -> Result<InterpolationComparison, ObservablesError> {
-    let mut per_epoch = Vec::with_capacity(reference.len());
-    let mut max_position_norm_m = 0.0f64;
-    let mut sum_sq_norm = 0.0f64;
-    let mut max_abs_clock_diff_s: Option<f64> = None;
-
-    for reference_state in reference {
-        if refuses_extrapolation(source, sat, reference_state.query_j2000_s) {
-            return Err(ObservablesError::Ephemeris(crate::Error::EpochOutOfRange));
-        }
-        let state = source.observable_state_at_j2000_s(sat, reference_state.query_j2000_s)?;
-        let interpolated_position_m = state.position_ecef_m;
-        let reference_position_m = reference_state.position_ecef_m;
-        let position_diff_m = [
-            interpolated_position_m[0] - reference_position_m[0],
-            interpolated_position_m[1] - reference_position_m[1],
-            interpolated_position_m[2] - reference_position_m[2],
-        ];
-        let position_norm_m = (position_diff_m[0] * position_diff_m[0]
-            + position_diff_m[1] * position_diff_m[1]
-            + position_diff_m[2] * position_diff_m[2])
-            .sqrt();
-
-        let clock_diff_s = match (state.clock_s, reference_state.clock_s) {
-            (Some(a), Some(b)) => {
-                let diff = a - b;
-                let abs = diff.abs();
-                max_abs_clock_diff_s = Some(max_abs_clock_diff_s.map_or(abs, |m| m.max(abs)));
-                Some(diff)
-            }
-            _ => None,
-        };
-
-        max_position_norm_m = max_position_norm_m.max(position_norm_m);
-        sum_sq_norm += position_norm_m * position_norm_m;
-
-        per_epoch.push(InterpolationDivergence {
-            query_j2000_s: reference_state.query_j2000_s,
-            interpolated_position_m,
-            reference_position_m,
-            position_diff_m,
-            position_norm_m,
-            interpolated_clock_s: state.clock_s,
-            reference_clock_s: reference_state.clock_s,
-            clock_diff_s,
-        });
-    }
-
-    let rms_position_norm_m = if per_epoch.is_empty() {
-        0.0
-    } else {
-        (sum_sq_norm / per_epoch.len() as f64).sqrt()
-    };
-
-    Ok(InterpolationComparison {
-        per_epoch,
-        max_position_norm_m,
-        rms_position_norm_m,
-        max_abs_clock_diff_s,
-    })
 }
 
 #[cfg(test)]

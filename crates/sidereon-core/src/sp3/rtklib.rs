@@ -430,7 +430,7 @@ impl Sp3 {
         &self,
         sat: GnssSatelliteId,
         epoch: RtklibEpoch,
-    ) -> Option<crate::spp::RtklibPreciseState> {
+    ) -> Option<crate::ephemeris_types::RtklibPreciseState> {
         if !self.uses_spp_rtklib_interpolation() {
             return None;
         }
@@ -1202,7 +1202,7 @@ impl CachedSppSatellite<'_> {
         sat: GnssSatelliteId,
         epoch: RtklibEpoch,
         position: impl Fn(usize) -> [f64; 3],
-    ) -> Option<crate::spp::RtklibPreciseState> {
+    ) -> Option<crate::ephemeris_types::RtklibPreciseState> {
         let index = |i: usize| self.orbit_indices.binary_search(&(i as u32)).ok();
         let node = |i: usize| self.spp_nodes.get(&(sat, i as u32));
         spp_state(
@@ -1260,7 +1260,7 @@ fn spp_state(
     clock_at: impl Fn(usize) -> Option<f64>,
     orbit_std_m: impl Fn(usize) -> [f64; 3],
     clock_std_s: impl Fn(usize) -> f64,
-) -> Option<crate::spp::RtklibPreciseState> {
+) -> Option<crate::ephemeris_types::RtklibPreciseState> {
     if len < NEVILLE_POINTS {
         return None;
     }
@@ -1320,7 +1320,7 @@ fn spp_state(
     // before satexclude rejects this row for excessive ephemeris variance.
     clock_s
         .is_finite()
-        .then_some(crate::spp::RtklibPreciseState {
+        .then_some(crate::ephemeris_types::RtklibPreciseState {
             position_m,
             clock_s,
             variance_m2,

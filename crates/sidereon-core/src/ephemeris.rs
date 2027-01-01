@@ -17,6 +17,7 @@ pub use crate::broadcast::{
     satellite_state, satellite_state_cnav, ClockOffset, ClockPolynomial, CnavRates,
     ConstellationConstants, EccentricAnomaly, KeplerianElements, OrbitState, SatelliteState,
 };
+pub use crate::observables::precise::compare_position_series;
 pub use crate::observables::{
     is_observable_state_gap, observable_states_at_j2000_s, observable_states_at_shared_j2000_s,
     ObservableEphemerisSource, ObservableStateBatch, ObservableStateElementStatus,
@@ -49,15 +50,15 @@ pub use crate::orbit_determination::{
 };
 pub use crate::rinex_nav::{
     cnav_ura_ned_m, cnav_ura_nominal_m, is_beidou_geo, BeidouCnavFields, BeidouSatelliteType,
-    BeidouSppSignal, BroadcastGroupDelayTerm, BroadcastGroupDelays, BroadcastIssue,
-    BroadcastRecord, BroadcastSelectionPolicy, CnavParameters, CnavSignal, GlonassRecord,
-    IonoCorrections, KlobucharAlphaBeta, LnavRecordError, ModernBroadcastRecord, ModernNavMessage,
-    ModernNavParameters, NavMessage, NavMessagePreference, NavicL1Fields, SbasRecord,
-    StatedNavFields,
+    BeidouSppSignal, BroadcastEphemeris, BroadcastGroupDelayTerm, BroadcastGroupDelays,
+    BroadcastIssue, BroadcastRecord, BroadcastSelectionPolicy, CnavParameters, CnavSignal,
+    GlonassRecord, IonoCorrections, KlobucharAlphaBeta, LnavRecordError, ModernBroadcastRecord,
+    ModernNavMessage, ModernNavParameters, NavMessage, NavMessagePreference, NavicL1Fields,
+    SbasRecord, StatedNavFields,
 };
 use crate::sample_grid::{regular_times, reserved, GridError, RepeatedTime, DEFAULT_LIST_BYTES};
 pub use crate::sp3::{
-    align_clock_reference, clock_reference_offset, compare_position_series, merge, parse_exact_sp3,
+    align_clock_reference, clock_reference_offset, merge, parse_exact_sp3,
     precise_interpolant_store_checksum64, sp3_ecef_state_to_eci, validate_exact_sp3,
     AgreementMetric, ClockReferenceOffset, EpochAgreement, ExactSp3Coverage, ExactSp3Request,
     ExactSp3ValidationError, InterpolationComparison, InterpolationDivergence, MergeCombine,
@@ -98,12 +99,6 @@ pub use crate::spp::{
     EphemerisSource, PositionClock, PositionClockGroupDelay, PositionOptionalClock,
 };
 use crate::{validate, GnssSatelliteId, GnssSystem};
-
-/// Broadcast navigation ephemeris store selected by satellite and query epoch.
-///
-/// The underlying implementation type is `BroadcastStore`; the public alias
-/// names the role rather than the storage detail.
-pub type BroadcastEphemeris = crate::rinex_nav::BroadcastStore;
 
 /// Acronym-preserving alias for users who prefer the format name spelling.
 ///

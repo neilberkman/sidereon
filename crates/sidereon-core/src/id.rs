@@ -262,6 +262,25 @@ pub(crate) fn constellation_letter(id: &str) -> &str {
     id.get(..1).unwrap_or("")
 }
 
+/// The CelesTrak GP group each system's identity base is fetched from.
+///
+/// These mirror the live CelesTrak group names (`gps-ops`, `galileo`, `glo-ops`,
+/// `beidou`, and `sbas`). QZSS and NavIC have no dedicated groups and are
+/// carried in the combined `gnss` group, so their records are filtered out of
+/// that feed by the caller.
+#[must_use]
+pub const fn celestrak_group(system: GnssSystem) -> &'static str {
+    match system {
+        GnssSystem::Gps => "gps-ops",
+        GnssSystem::Galileo => "galileo",
+        GnssSystem::Glonass => "glo-ops",
+        GnssSystem::BeiDou => "beidou",
+        GnssSystem::Qzss => "gnss",
+        GnssSystem::Navic => "gnss",
+        GnssSystem::Sbas => "sbas",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

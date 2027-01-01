@@ -455,12 +455,12 @@ pub(crate) fn peph2pos_velocity(
 pub(crate) fn peph2pos_clock_relativity(
     state: Result<Sp3State>,
     position_after_step_m: impl FnOnce() -> Result<[f64; 3]>,
-) -> crate::spp::ClockRelativity {
+) -> crate::ephemeris_types::ClockRelativity {
     let Ok(state) = state else {
-        return crate::spp::ClockRelativity::Unavailable;
+        return crate::ephemeris_types::ClockRelativity::Unavailable;
     };
     if state.clock_s.is_none() {
-        return crate::spp::ClockRelativity::Unavailable;
+        return crate::ephemeris_types::ClockRelativity::Unavailable;
     }
     peph2pos_state_clock_relativity(state.position.as_array(), position_after_step_m)
 }
@@ -472,10 +472,10 @@ pub(crate) fn peph2pos_clock_relativity(
 pub(crate) fn peph2pos_state_clock_relativity(
     position_m: [f64; 3],
     position_after_step_m: impl FnOnce() -> Result<[f64; 3]>,
-) -> crate::spp::ClockRelativity {
+) -> crate::ephemeris_types::ClockRelativity {
     peph2pos_relativity_s(position_m, position_after_step_m).map_or(
-        crate::spp::ClockRelativity::Unavailable,
-        crate::spp::ClockRelativity::Term,
+        crate::ephemeris_types::ClockRelativity::Unavailable,
+        crate::ephemeris_types::ClockRelativity::Term,
     )
 }
 

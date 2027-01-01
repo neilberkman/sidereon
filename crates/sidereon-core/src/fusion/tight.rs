@@ -1124,7 +1124,7 @@ fn tight_range_rate_satellite(
 
 /// First-order Sagnac term of a range-rate row, m/s, where `options.sagnac` is on: the
 /// rate of the Sagnac term the code row's range carries
-/// ([`crate::geometry::range::sagnac_range_rate_first_order`]), from the placed satellite
+/// ([`crate::sagnac::sagnac_range_rate_first_order`]), from the placed satellite
 /// position and velocity and the receiver position and velocity.
 fn tight_sagnac_range_rate_m_s(
     satellite: &crate::observables::TransmitTimeSatelliteState,
@@ -1134,7 +1134,7 @@ fn tight_sagnac_range_rate_m_s(
     if !options.sagnac {
         return 0.0;
     }
-    crate::geometry::range::sagnac_range_rate_first_order(
+    crate::sagnac::sagnac_range_rate_first_order(
         satellite.position_ecef_m,
         satellite.velocity_m_s,
         receiver.position_m,

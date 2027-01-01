@@ -12,8 +12,6 @@ use core::fmt;
 
 use crate::id::GnssSystem;
 
-use super::SsrSource;
-
 /// Band and tracking attribute of a GNSS signal: the two characters that follow
 /// the observation type in a RINEX 3 observation code (`1C` in `C1C` and `L1C`).
 ///
@@ -416,6 +414,27 @@ pub fn igs_ssr_signal(system: GnssSystem, index: u8) -> Option<GnssSignal> {
     match (system, index) {
         (GnssSystem::Gps, 9) | (GnssSystem::Galileo, 11 | 12) => None,
         _ => rtcm_ssr_signal(system, index),
+    }
+}
+
+/// Which stream produced a correction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SsrSource {
+    /// RTCM SSR messages.
+    RtcmSsr,
+    /// Galileo HAS messages.
+    GalileoHas,
+    /// IGS SSR messages (RTCM message 4076). They follow the RTCM SSR update,
+    /// age and discontinuity rules; their signal identifiers and broadcast
+    /// issues are IGS SSR v1.00's.
+    IgsSsr,
+}
+
+impl SsrSource {
+    /// Whether the source is an RTCM 3 SSR format, RTCM SSR or IGS SSR, whose
+    /// corrections follow the RTCM SSR update, age and discontinuity rules.
+    pub const fn is_rtcm(self) -> bool {
+        matches!(self, Self::RtcmSsr | Self::IgsSsr)
     }
 }
 

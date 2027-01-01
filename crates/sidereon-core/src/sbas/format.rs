@@ -4,7 +4,7 @@ use crate::error::{Error, Result};
 use crate::id::GnssSatelliteId;
 
 use super::message::{SbasDeparture, SbasMessageType, SbasPolicy, SbasWireForm};
-use super::store::sbas_prn_to_sat;
+use crate::sbas_id::sbas_prn_to_sat;
 
 #[derive(Clone, Debug, PartialEq)]
 /// One SBAS block recovered from an EMS or RTKLIB log line.

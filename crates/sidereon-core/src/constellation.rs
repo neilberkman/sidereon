@@ -68,28 +68,10 @@ use crate::astro::constants::time::MICROSECONDS_PER_DAY_I64;
 use crate::astro::omm::Omm;
 use crate::astro::passes::UtcInstant;
 use crate::ephemeris::Sp3;
+pub use crate::id::celestrak_group;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::sat_metadata::{MetadataEpoch, SatelliteMetadata, Svn};
 use core::fmt::{self, Write as _};
-
-/// The CelesTrak GP group each system's identity base is fetched from.
-///
-/// These mirror the live CelesTrak group names (`gps-ops`, `galileo`, `glo-ops`,
-/// `beidou`, and `sbas`). QZSS and NavIC have no dedicated groups and are
-/// carried in the combined `gnss` group, so their records are filtered out of
-/// that feed by the caller.
-#[must_use]
-pub const fn celestrak_group(system: GnssSystem) -> &'static str {
-    match system {
-        GnssSystem::Gps => "gps-ops",
-        GnssSystem::Galileo => "galileo",
-        GnssSystem::Glonass => "glo-ops",
-        GnssSystem::BeiDou => "beidou",
-        GnssSystem::Qzss => "gnss",
-        GnssSystem::Navic => "gnss",
-        GnssSystem::Sbas => "sbas",
-    }
-}
 
 /// Failure modes of the constellation catalog builders.
 ///

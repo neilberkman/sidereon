@@ -243,7 +243,7 @@ fn receiver_delta(rx_ecef_m: [f64; 3], sat_ecef_m: [f64; 3]) -> [f64; 3] {
 /// here, as RTKLIB takes it from `satazel` for `selsat`, `ddres`, `varerr` and
 /// `antmodel`.
 pub(crate) fn satazel(rx_ecef_m: [f64; 3], sat_ecef_m: [f64; 3]) -> (f64, f64) {
-    if crate::spp::rtklib_sees_every_satellite_overhead(rx_ecef_m) {
+    if rtklib_sees_every_satellite_overhead(rx_ecef_m) {
         return (0.0, core::f64::consts::FRAC_PI_2);
     }
     let geo = rtklib_ecef2pos(rx_ecef_m);
@@ -556,6 +556,43 @@ fn rtklib_satazel_of_delta(receiver_frame: &ReceiverFrame, delta: [f64; 3]) -> A
         az_rad,
         el_rad,
     }
+}
+
+/// Whether RTKLIB `satazel` puts every satellite at the zenith for a receiver at
+/// `rx_ecef_m`: it does where the RTKLIB `ecef2pos` height is at or below
+/// `-RE_WGS84`, taking azimuth `0` and elevation `pi / 2`, so a solve started from
+/// the all-zero initial guess keeps every satellite through the elevation mask on
+/// its first pass.
+///
+/// That height reaches `-RE_WGS84` only at the geocentre itself. Where
+/// `|z| < 1e-4 m` the `ecef2pos` loop does not run, `v` stays `RE_WGS84` and the
+/// height is `sqrt(x^2 + y^2 + z^2) - RE_WGS84`, which rounds to `-RE_WGS84` only
+/// for a distance below half an ulp of `RE_WGS84`, about `4.7e-10 m`. Where
+/// `|z| >= 1e-4 m` near the geocentre the loop runs to `sin(lat) = +-1`,
+/// `v = RE_WGS84 / sqrt(1 - e2)` and `|z| = |z_0| + v e2`, a height of about
+/// `|z_0| - b`, near `-6_356_752 m`. Any position more than 1 m from the geocentre
+/// is therefore outside, and within 1 m the `ecef2pos` arithmetic is run as
+/// written.
+pub(crate) fn rtklib_sees_every_satellite_overhead(rx_ecef_m: [f64; 3]) -> bool {
+    let r2 = rx_ecef_m[0] * rx_ecef_m[0] + rx_ecef_m[1] * rx_ecef_m[1];
+    if r2 + rx_ecef_m[2] * rx_ecef_m[2] > 1.0 {
+        return false;
+    }
+    // RTKLIB `ecef2pos`, height only, in its operation order.
+    let e2 = WGS84_F * (2.0 - WGS84_F);
+    let mut z = rx_ecef_m[2];
+    let mut zk = 0.0_f64;
+    let mut v = WGS84_A_M;
+    while (z - zk).abs() >= 1.0e-4 {
+        zk = z;
+        let sinp = z / (r2 + z * z).sqrt();
+        v = WGS84_A_M / (1.0 - e2 * sinp * sinp).sqrt();
+        z = rx_ecef_m[2] + v * e2 * sinp;
+    }
+    let height_m = (r2 + z * z).sqrt() - v;
+    // RTKLIB `satazel` computes the angles only where `pos[2] > -RE_WGS84`, which
+    // a NaN height fails as well.
+    height_m.is_nan() || height_m <= -WGS84_A_M
 }
 
 #[cfg(test)]

@@ -11,8 +11,8 @@ use super::{
 };
 use crate::astro::time::RtklibEpoch;
 use crate::constants::C_M_S;
-use crate::ephemeris::BroadcastEphemeris;
 use crate::geometry::Dop;
+use crate::rinex_nav::BroadcastEphemeris;
 use crate::GnssSatelliteId;
 use core::f64::consts::PI;
 

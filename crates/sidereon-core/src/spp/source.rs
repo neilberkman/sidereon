@@ -4,75 +4,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::astro::time::{DegradeReason, ExactEpoch, ExactEpochQuery, RtklibEpoch, Validated};
+use crate::ephemeris_types::{
+    BroadcastIonosphere, ClockRelativity, KlobucharCoeffs, PositionClock, PositionClockGroupDelay,
+    PositionOptionalClock, RtklibPlacedSatellite, RtklibPreciseState,
+};
 use crate::id::GnssSatelliteId;
 use crate::ionex::NequickGArithmetic;
 use crate::observables::{ObservableEphemerisSource, ObservableState, ObservablesError};
 use crate::sbas::SbasIonoGrid;
 use crate::sp3::{MmapPreciseEphemerisInterpolant, PreciseEphemerisInterpolant, Sp3};
-use crate::spp::{BroadcastIonosphere, KlobucharCoeffs};
-
-/// The relativistic clock term a positioning model applies to a source's satellite clock.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ClockRelativity {
-    /// The clock needs no term here: it carries one already (broadcast, SSR- and
-    /// SBAS-corrected clocks) or the source defines none.
-    NotApplicable,
-    /// Add this term, seconds, to the clock: `-2 r·v / c²` for a precise product clock,
-    /// as RTKLIB `peph2pos` forms it.
-    Term(f64),
-    /// The clock needs the term and it cannot be formed: the position 1 ms later, or the
-    /// state itself, is outside the product's coverage. RTKLIB `peph2pos` returns no state
-    /// there, and the positioning models decline the satellite.
-    Unavailable,
-}
-
-impl ClockRelativity {
-    /// The term, seconds, when there is one to add.
-    pub const fn term(self) -> Option<f64> {
-        match self {
-            Self::Term(term_s) => Some(term_s),
-            Self::NotApplicable | Self::Unavailable => None,
-        }
-    }
-}
-
-/// ECEF position (m) and satellite clock offset (s) at one transmit epoch.
-pub type PositionClock = ([f64; 3], f64);
-
-/// ECEF position (m), satellite clock offset (s) and single-frequency group delay (s,
-/// `None` for none) at one transmit epoch, from one evaluation.
-pub type PositionClockGroupDelay = ([f64; 3], f64, Option<f64>);
-
-/// ECEF position (m) at one epoch with the satellite clock offset (s) where the
-/// source has one, `None` for a position stated without a clock.
-pub type PositionOptionalClock = ([f64; 3], Option<f64>);
-
-/// A satellite as RTKLIB `satposs` places it for one first-frequency pseudorange,
-/// with the delay RTKLIB `prange` subtracts from that code. Built by sources that
-/// reproduce RTKLIB's broadcast selection, health and group-delay rules themselves.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RtklibPlacedSatellite {
-    pub(crate) position_m: [f64; 3],
-    pub(crate) clock_s: f64,
-    pub(crate) used_fallback_clock: bool,
-    pub(crate) variance_m2: f64,
-    pub(crate) unhealthy: bool,
-    pub(crate) code_delay_m: f64,
-    pub(crate) beidou_if_code_delay_m: f64,
-    pub(crate) carrier_hz: f64,
-}
-
-/// A satellite state from RTKLIB `peph2pos` at the GPST transmission epoch.
-#[doc(hidden)]
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RtklibPreciseState {
-    pub(crate) position_m: [f64; 3],
-    /// Relativity-corrected product clock, or zero when the clock is absent.
-    pub(crate) clock_s: f64,
-    pub(crate) variance_m2: f64,
-}
 
 /// A source of satellite position and clock at a transmit epoch.
 ///

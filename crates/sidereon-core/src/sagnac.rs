@@ -3,7 +3,7 @@
 //! Centralizes the Earth-rotation (Sagnac) correction and geometric-range
 //! computations that the observable predictor, the SPP residual model, and the
 //! RTK baseline filter previously each implemented inline. Each named function
-//! pins the specific floating-point operation order required for 0-ULP parity,
+//! pins the specific floating-point operation order required for bit-exact results,
 //! so callers reuse the order rather than copy-pasting it.
 
 use crate::astro::math::vec3::{norm3, sub3};
