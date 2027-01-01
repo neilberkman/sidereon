@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.18.0] - 2026-12-31
+
 ### Changed
 
 - The published crate is 6.1 MB, where 4.17.0 was 9.1 MB. It leaves out tests, benchmarks, the example, generators and this changelog, which are in the git repository.

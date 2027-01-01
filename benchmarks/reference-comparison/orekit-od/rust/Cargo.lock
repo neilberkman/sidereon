@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "sidereon-core"
-version = "4.17.0"
+version = "4.18.0"
 dependencies = [
  "approx",
  "getrandom",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "trust-region-least-squares"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "approx",
  "libloading",
