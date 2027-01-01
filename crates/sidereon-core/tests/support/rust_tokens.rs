@@ -6,7 +6,7 @@ pub enum Token {
     /// `::`
     PathSep,
     Punct(char),
-    /// The text of a `"..."` string literal.
+    /// The text of an ordinary or raw string literal.
     Str(String),
     /// The text of a number, with its suffix.
     Number(String),
@@ -79,24 +79,25 @@ fn quoted(chars: &[char], mut i: usize, line: &mut usize) -> (usize, String) {
     (i, text)
 }
 
-/// Skip a raw string whose `#`s, or opening quote, start at `i`.
-fn skip_raw_string(chars: &[char], mut i: usize, line: &mut usize) -> usize {
+/// Read a raw string whose `#`s, or opening quote, start at `i`.
+fn raw_string<'a>(chars: &'a [char], mut i: usize, line: &mut usize) -> (usize, &'a [char]) {
     let mut hashes = 0;
     while chars.get(i) == Some(&'#') {
         hashes += 1;
         i += 1;
     }
     i += 1;
+    let start = i;
     while i < chars.len() {
         if chars[i] == '"' && (1..=hashes).all(|k| chars.get(i + k) == Some(&'#')) {
-            return i + 1 + hashes;
+            return (i + 1 + hashes, &chars[start..i]);
         }
         if chars[i] == '\n' {
             *line += 1;
         }
         i += 1;
     }
-    i
+    (i, &[])
 }
 
 /// Skip a character literal whose opening quote is at `i`.
@@ -168,8 +169,13 @@ pub fn lex(source: &str) -> Vec<Lexed> {
                     Some(Token::Ident(chars[start..i].iter().collect()))
                 }
                 "r" | "br" | "cr" if matches!(next, Some('"' | '#')) => {
-                    i = skip_raw_string(&chars, i, &mut line);
-                    Some(Token::Other)
+                    let (end, text) = raw_string(&chars, i, &mut line);
+                    i = end;
+                    if word == "r" {
+                        Some(Token::Str(text.iter().collect()))
+                    } else {
+                        Some(Token::Other)
+                    }
                 }
                 "b" | "c" if next == Some('"') => {
                     i = quoted(&chars, i, &mut line).0;
