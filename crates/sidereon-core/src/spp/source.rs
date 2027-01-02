@@ -1344,465 +1344,186 @@ impl<S: crate::positioning::RinexSppAssemblySource + ?Sized>
     }
 }
 
-impl EphemerisSource for Sp3 {
-    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
-        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
-    }
+// The three SP3 representations have the same queries and differ only in
+// how they store the time scale.
+macro_rules! precise_source_methods {
+    () => {
+        fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
+            self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
+        }
 
-    fn try_position_clock_code_delay_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        _code: super::PseudorangeCode,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        self.try_position_clock_group_delay_at_j2000_s(sat, t_j2000_s)
-    }
+        fn try_position_clock_code_delay_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+            _code: super::PseudorangeCode,
+        ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
+            self.try_position_clock_group_delay_at_j2000_s(sat, t_j2000_s)
+        }
+
+        fn supports_rtklib_precise_state(&self) -> bool {
+            self.supports_spp_rtklib_state()
+        }
+
+        fn rtklib_precise_state(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: RtklibEpoch,
+        ) -> Result<Option<RtklibPreciseState>, super::SppError> {
+            Ok(self.spp_rtklib_state(sat, epoch))
+        }
+
+        fn position_clock_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+        ) -> Option<([f64; 3], f64)> {
+            let state = self.state_at_j2000_seconds(sat, t_j2000_s).ok()?;
+            let clk = state.clock_s?;
+            Some((state.position.as_array(), clk))
+        }
+
+        /// The interpolated position with the product clock where the records have one.
+        fn try_position_optional_clock_selected_at_j2000_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+            _selection_j2000_s: f64,
+        ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
+            Ok(self
+                .state_at_j2000_seconds(sat, t_j2000_s)
+                .ok()
+                .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
+        }
+
+        fn ephemeris_variance_m2(
+            &self,
+            sat: GnssSatelliteId,
+            state_j2000_s: f64,
+            _selection_j2000_s: f64,
+        ) -> f64 {
+            self.accuracy_variance_at_j2000_seconds(sat, state_j2000_s)
+        }
+
+        fn ephemeris_variance_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            state_epoch: &ExactEpochQuery,
+            _selection_epoch: &ExactEpochQuery,
+        ) -> f64 {
+            self.accuracy_variance_at_epoch_query(sat, state_epoch)
+        }
+
+        fn try_position_clock_group_delay_selected_at_exact_epoch(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: ExactEpoch,
+            _selection_j2000_s: f64,
+        ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
+            let query = epoch.query();
+            self.try_position_clock_group_delay_selected_at_epoch_query(sat, &query, &query)
+        }
+
+        fn try_transmit_epoch_clock_at_exact_epoch(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: ExactEpoch,
+            _selection_j2000_s: f64,
+        ) -> Result<Option<Validated<f64>>, crate::Error> {
+            let query = epoch.query();
+            self.try_transmit_epoch_clock_at_epoch_query(sat, &query, &query)
+        }
+
+        fn try_position_clock_group_delay_selected_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            _selection_epoch: &ExactEpochQuery,
+        ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
+            let state = self.state_at_epoch_query(sat, epoch)?;
+            let Some(clock_s) = state.clock_s else {
+                return Ok(None);
+            };
+            Ok(Some(Validated::ok((
+                state.position.as_array(),
+                clock_s,
+                None,
+            ))))
+        }
+
+        fn try_transmit_epoch_clock_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            selection_epoch: &ExactEpochQuery,
+        ) -> Result<Option<Validated<f64>>, crate::Error> {
+            Ok(self
+                .try_position_clock_group_delay_selected_at_epoch_query(
+                    sat,
+                    epoch,
+                    selection_epoch,
+                )?
+                .map(|state| Validated {
+                    value: state.value.1,
+                    degraded: state.degraded,
+                }))
+        }
+
+        /// The `peph2pos` relativistic term for the product clock this source returns.
+        fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
+            crate::sp3::peph2pos_clock_relativity(
+                self.state_at_j2000_seconds(sat, t_j2000_s),
+                || self.position_after_ephpos_step(sat, t_j2000_s),
+            )
+        }
+
+        /// The `peph2pos` relativistic term for a state this source returned, from its
+        /// position and the position 1 ms later.
+        fn clock_relativity_for_state_s(
+            &self,
+            sat: GnssSatelliteId,
+            t_j2000_s: f64,
+            position_m: [f64; 3],
+        ) -> ClockRelativity {
+            crate::sp3::peph2pos_state_clock_relativity(position_m, || {
+                self.position_after_ephpos_step(sat, t_j2000_s)
+            })
+        }
+
+        fn clock_relativity_for_state_at_epoch_query(
+            &self,
+            sat: GnssSatelliteId,
+            epoch: &ExactEpochQuery,
+            position_m: [f64; 3],
+        ) -> ClockRelativity {
+            crate::sp3::peph2pos_state_clock_relativity(position_m, || {
+                self.position_after_ephpos_step_at_epoch_query(sat, epoch)
+            })
+        }
+    };
+}
+
+impl EphemerisSource for Sp3 {
+    precise_source_methods!();
 
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(self.header.time_scale)
     }
-
-    fn supports_rtklib_precise_state(&self) -> bool {
-        self.supports_spp_rtklib_state()
-    }
-
-    fn rtklib_precise_state(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: RtklibEpoch,
-    ) -> Result<Option<RtklibPreciseState>, super::SppError> {
-        Ok(self.spp_rtklib_state(sat, epoch))
-    }
-
-    fn position_clock_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> Option<([f64; 3], f64)> {
-        let state = self.state_at_j2000_seconds(sat, t_j2000_s).ok()?;
-        let clk = state.clock_s?;
-        Some((state.position.as_array(), clk))
-    }
-
-    /// The interpolated position with the product clock where the records have one.
-    fn try_position_optional_clock_selected_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
-        Ok(self
-            .state_at_j2000_seconds(sat, t_j2000_s)
-            .ok()
-            .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
-    }
-
-    fn ephemeris_variance_m2(
-        &self,
-        sat: GnssSatelliteId,
-        state_j2000_s: f64,
-        _selection_j2000_s: f64,
-    ) -> f64 {
-        self.accuracy_variance_at_j2000_seconds(sat, state_j2000_s)
-    }
-
-    fn ephemeris_variance_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        state_epoch: &ExactEpochQuery,
-        _selection_epoch: &ExactEpochQuery,
-    ) -> f64 {
-        self.accuracy_variance_at_epoch_query(sat, state_epoch)
-    }
-
-    fn try_position_clock_group_delay_selected_at_exact_epoch(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: ExactEpoch,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let query = epoch.query();
-        self.try_position_clock_group_delay_selected_at_epoch_query(sat, &query, &query)
-    }
-
-    fn try_transmit_epoch_clock_at_exact_epoch(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: ExactEpoch,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<f64>>, crate::Error> {
-        let query = epoch.query();
-        self.try_transmit_epoch_clock_at_epoch_query(sat, &query, &query)
-    }
-
-    fn try_position_clock_group_delay_selected_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        _selection_epoch: &ExactEpochQuery,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let state = self.state_at_epoch_query(sat, epoch)?;
-        let Some(clock_s) = state.clock_s else {
-            return Ok(None);
-        };
-        Ok(Some(Validated::ok((
-            state.position.as_array(),
-            clock_s,
-            None,
-        ))))
-    }
-
-    fn try_transmit_epoch_clock_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        selection_epoch: &ExactEpochQuery,
-    ) -> Result<Option<Validated<f64>>, crate::Error> {
-        Ok(self
-            .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, selection_epoch)?
-            .map(|state| Validated {
-                value: state.value.1,
-                degraded: state.degraded,
-            }))
-    }
-
-    /// The `peph2pos` relativistic term for the product clock this source returns.
-    fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
-            self.position_after_ephpos_step(sat, t_j2000_s)
-        })
-    }
-
-    /// The `peph2pos` relativistic term for a state this source returned, from its
-    /// position and the position 1 ms later.
-    fn clock_relativity_for_state_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        position_m: [f64; 3],
-    ) -> ClockRelativity {
-        crate::sp3::peph2pos_state_clock_relativity(position_m, || {
-            self.position_after_ephpos_step(sat, t_j2000_s)
-        })
-    }
-
-    fn clock_relativity_for_state_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        position_m: [f64; 3],
-    ) -> ClockRelativity {
-        crate::sp3::peph2pos_state_clock_relativity(position_m, || {
-            self.position_after_ephpos_step_at_epoch_query(sat, epoch)
-        })
-    }
 }
 
 impl EphemerisSource for PreciseEphemerisInterpolant {
-    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
-        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
-    }
-
-    fn try_position_clock_code_delay_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        _code: super::PseudorangeCode,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        self.try_position_clock_group_delay_at_j2000_s(sat, t_j2000_s)
-    }
+    precise_source_methods!();
 
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(self.time_scale())
-    }
-
-    fn supports_rtklib_precise_state(&self) -> bool {
-        self.supports_spp_rtklib_state()
-    }
-
-    fn rtklib_precise_state(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: RtklibEpoch,
-    ) -> Result<Option<RtklibPreciseState>, super::SppError> {
-        Ok(self.spp_rtklib_state(sat, epoch))
-    }
-
-    fn position_clock_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> Option<([f64; 3], f64)> {
-        let state = self.state_at_j2000_seconds(sat, t_j2000_s).ok()?;
-        let clk = state.clock_s?;
-        Some((state.position.as_array(), clk))
-    }
-
-    /// The interpolated position with the product clock where the records have one.
-    fn try_position_optional_clock_selected_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
-        Ok(self
-            .state_at_j2000_seconds(sat, t_j2000_s)
-            .ok()
-            .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
-    }
-
-    fn ephemeris_variance_m2(
-        &self,
-        sat: GnssSatelliteId,
-        state_j2000_s: f64,
-        _selection_j2000_s: f64,
-    ) -> f64 {
-        self.accuracy_variance_at_j2000_seconds(sat, state_j2000_s)
-    }
-
-    fn ephemeris_variance_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        state_epoch: &ExactEpochQuery,
-        _selection_epoch: &ExactEpochQuery,
-    ) -> f64 {
-        self.accuracy_variance_at_epoch_query(sat, state_epoch)
-    }
-
-    fn try_position_clock_group_delay_selected_at_exact_epoch(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: ExactEpoch,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let query = epoch.query();
-        self.try_position_clock_group_delay_selected_at_epoch_query(sat, &query, &query)
-    }
-
-    fn try_transmit_epoch_clock_at_exact_epoch(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: ExactEpoch,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<f64>>, crate::Error> {
-        let query = epoch.query();
-        self.try_transmit_epoch_clock_at_epoch_query(sat, &query, &query)
-    }
-
-    fn try_position_clock_group_delay_selected_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        _selection_epoch: &ExactEpochQuery,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let state = self.state_at_epoch_query(sat, epoch)?;
-        let Some(clock_s) = state.clock_s else {
-            return Ok(None);
-        };
-        Ok(Some(Validated::ok((
-            state.position.as_array(),
-            clock_s,
-            None,
-        ))))
-    }
-
-    fn try_transmit_epoch_clock_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        selection_epoch: &ExactEpochQuery,
-    ) -> Result<Option<Validated<f64>>, crate::Error> {
-        Ok(self
-            .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, selection_epoch)?
-            .map(|state| Validated {
-                value: state.value.1,
-                degraded: state.degraded,
-            }))
-    }
-
-    /// The `peph2pos` relativistic term for the product clock this source returns.
-    fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
-            self.position_after_ephpos_step(sat, t_j2000_s)
-        })
-    }
-
-    /// The `peph2pos` relativistic term for a state this source returned, from its
-    /// position and the position 1 ms later.
-    fn clock_relativity_for_state_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        position_m: [f64; 3],
-    ) -> ClockRelativity {
-        crate::sp3::peph2pos_state_clock_relativity(position_m, || {
-            self.position_after_ephpos_step(sat, t_j2000_s)
-        })
-    }
-
-    fn clock_relativity_for_state_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        position_m: [f64; 3],
-    ) -> ClockRelativity {
-        crate::sp3::peph2pos_state_clock_relativity(position_m, || {
-            self.position_after_ephpos_step_at_epoch_query(sat, epoch)
-        })
     }
 }
 
 impl EphemerisSource for MmapPreciseEphemerisInterpolant<'_> {
-    fn extrapolates_at_j2000_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> bool {
-        self.is_extrapolated_at_j2000_seconds(sat, t_j2000_s)
-    }
-
-    fn try_position_clock_code_delay_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        _code: super::PseudorangeCode,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        self.try_position_clock_group_delay_at_j2000_s(sat, t_j2000_s)
-    }
+    precise_source_methods!();
 
     fn query_time_scale(&self) -> Option<crate::astro::time::TimeScale> {
         Some(self.time_scale())
-    }
-
-    fn supports_rtklib_precise_state(&self) -> bool {
-        self.supports_spp_rtklib_state()
-    }
-
-    fn rtklib_precise_state(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: RtklibEpoch,
-    ) -> Result<Option<RtklibPreciseState>, super::SppError> {
-        Ok(self.spp_rtklib_state(sat, epoch))
-    }
-
-    fn position_clock_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-    ) -> Option<([f64; 3], f64)> {
-        let state = self.state_at_j2000_seconds(sat, t_j2000_s).ok()?;
-        let clk = state.clock_s?;
-        Some((state.position.as_array(), clk))
-    }
-
-    /// The interpolated position with the product clock where the records have one.
-    fn try_position_optional_clock_selected_at_j2000_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<PositionOptionalClock>>, crate::Error> {
-        Ok(self
-            .state_at_j2000_seconds(sat, t_j2000_s)
-            .ok()
-            .map(|state| Validated::ok((state.position.as_array(), state.clock_s))))
-    }
-
-    fn ephemeris_variance_m2(
-        &self,
-        sat: GnssSatelliteId,
-        state_j2000_s: f64,
-        _selection_j2000_s: f64,
-    ) -> f64 {
-        self.accuracy_variance_at_j2000_seconds(sat, state_j2000_s)
-    }
-
-    fn ephemeris_variance_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        state_epoch: &ExactEpochQuery,
-        _selection_epoch: &ExactEpochQuery,
-    ) -> f64 {
-        self.accuracy_variance_at_epoch_query(sat, state_epoch)
-    }
-
-    fn try_position_clock_group_delay_selected_at_exact_epoch(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: ExactEpoch,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let query = epoch.query();
-        self.try_position_clock_group_delay_selected_at_epoch_query(sat, &query, &query)
-    }
-
-    fn try_transmit_epoch_clock_at_exact_epoch(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: ExactEpoch,
-        _selection_j2000_s: f64,
-    ) -> Result<Option<Validated<f64>>, crate::Error> {
-        let query = epoch.query();
-        self.try_transmit_epoch_clock_at_epoch_query(sat, &query, &query)
-    }
-
-    fn try_position_clock_group_delay_selected_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        _selection_epoch: &ExactEpochQuery,
-    ) -> Result<Option<Validated<PositionClockGroupDelay>>, crate::Error> {
-        let state = self.state_at_epoch_query(sat, epoch)?;
-        let Some(clock_s) = state.clock_s else {
-            return Ok(None);
-        };
-        Ok(Some(Validated::ok((
-            state.position.as_array(),
-            clock_s,
-            None,
-        ))))
-    }
-
-    fn try_transmit_epoch_clock_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        selection_epoch: &ExactEpochQuery,
-    ) -> Result<Option<Validated<f64>>, crate::Error> {
-        Ok(self
-            .try_position_clock_group_delay_selected_at_epoch_query(sat, epoch, selection_epoch)?
-            .map(|state| Validated {
-                value: state.value.1,
-                degraded: state.degraded,
-            }))
-    }
-
-    /// The `peph2pos` relativistic term for the product clock this source returns.
-    fn clock_relativity_s(&self, sat: GnssSatelliteId, t_j2000_s: f64) -> ClockRelativity {
-        crate::sp3::peph2pos_clock_relativity(self.state_at_j2000_seconds(sat, t_j2000_s), || {
-            self.position_after_ephpos_step(sat, t_j2000_s)
-        })
-    }
-
-    /// The `peph2pos` relativistic term for a state this source returned, from its
-    /// position and the position 1 ms later.
-    fn clock_relativity_for_state_s(
-        &self,
-        sat: GnssSatelliteId,
-        t_j2000_s: f64,
-        position_m: [f64; 3],
-    ) -> ClockRelativity {
-        crate::sp3::peph2pos_state_clock_relativity(position_m, || {
-            self.position_after_ephpos_step(sat, t_j2000_s)
-        })
-    }
-
-    fn clock_relativity_for_state_at_epoch_query(
-        &self,
-        sat: GnssSatelliteId,
-        epoch: &ExactEpochQuery,
-        position_m: [f64; 3],
-    ) -> ClockRelativity {
-        crate::sp3::peph2pos_state_clock_relativity(position_m, || {
-            self.position_after_ephpos_step_at_epoch_query(sat, epoch)
-        })
     }
 }
 

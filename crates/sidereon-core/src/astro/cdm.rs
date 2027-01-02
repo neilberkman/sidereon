@@ -43,7 +43,7 @@
 //! module deliberately does not depend on the time-scale machinery, and applies
 //! no calendar validation; it only carries the textual value through.
 
-use crate::astro::ndm::{self, FieldMap, KvnLine, UnitMismatch};
+use crate::astro::ndm::{self, impl_input_error_kind, FieldMap, KvnLine, UnitMismatch};
 use crate::astro::xml;
 use crate::format::kvn::ConflictingField;
 use crate::validate;
@@ -781,38 +781,7 @@ pub enum CdmInputErrorKind {
     InvalidCivilTime,
 }
 
-impl fmt::Display for CdmInputErrorKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Missing => "missing",
-            Self::NonFinite => "not finite",
-            Self::FloatParse => "invalid float",
-            Self::IntParse => "invalid integer",
-            Self::NotPositive => "not positive",
-            Self::Negative => "negative",
-            Self::OutOfRange => "out of range",
-            Self::InvalidCivilDate => "invalid civil date",
-            Self::InvalidCivilTime => "invalid civil time",
-        };
-        f.write_str(label)
-    }
-}
-
-impl From<&validate::FieldError> for CdmInputErrorKind {
-    fn from(error: &validate::FieldError) -> Self {
-        match error {
-            validate::FieldError::Missing { .. } => Self::Missing,
-            validate::FieldError::NonFinite { .. } => Self::NonFinite,
-            validate::FieldError::FloatParse { .. } => Self::FloatParse,
-            validate::FieldError::IntParse { .. } => Self::IntParse,
-            validate::FieldError::NotPositive { .. } => Self::NotPositive,
-            validate::FieldError::Negative { .. } => Self::Negative,
-            validate::FieldError::OutOfRange { .. } => Self::OutOfRange,
-            validate::FieldError::InvalidCivilDate { .. } => Self::InvalidCivilDate,
-            validate::FieldError::InvalidCivilTime { .. } => Self::InvalidCivilTime,
-        }
-    }
-}
+impl_input_error_kind!(CdmInputErrorKind);
 
 impl fmt::Display for CdmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

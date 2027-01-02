@@ -171,7 +171,7 @@ fn push_header_field(out: &mut String, label: &str, value: Option<&str>) {
     }
 }
 
-fn format_receiver(header: &ObservationQcHeader) -> Option<String> {
+pub(super) fn format_receiver(header: &ObservationQcHeader) -> Option<String> {
     header.receiver.as_ref().and_then(|receiver| {
         join_non_empty([
             receiver.number.as_str(),
@@ -181,7 +181,7 @@ fn format_receiver(header: &ObservationQcHeader) -> Option<String> {
     })
 }
 
-fn format_antenna(header: &ObservationQcHeader) -> Option<String> {
+pub(super) fn format_antenna(header: &ObservationQcHeader) -> Option<String> {
     header.antenna.as_ref().and_then(|antenna| {
         join_non_empty([antenna.number.as_str(), antenna.antenna_type.as_str()])
     })
@@ -196,7 +196,7 @@ fn join_non_empty<const N: usize>(parts: [&str; N]) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
-fn format_interval(report: &ObservationQcReport) -> Option<String> {
+pub(super) fn format_interval(report: &ObservationQcReport) -> Option<String> {
     report.interval_s.map(|interval_s| {
         format!(
             "{} ({})",

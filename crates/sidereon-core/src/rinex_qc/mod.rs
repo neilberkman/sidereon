@@ -15,8 +15,8 @@ use crate::rinex_common::{
     dominant_obs_interval_s, obs_epoch_interval_s, usable_obs_interval_s, writable_obs_interval_s,
 };
 use crate::rinex_nav::{
-    parse_iono_corrections, parse_leap_seconds, parse_nav, parse_nav_lenient, BroadcastRecord,
-    IonoCorrections, NavMessage, NavParseError,
+    nav_message_rank, parse_iono_corrections, parse_leap_seconds, parse_nav, parse_nav_lenient,
+    BroadcastRecord, IonoCorrections, NavParseError,
 };
 use crate::rinex_obs::{
     AntennaInfo, ObsEpoch, ObsEpochTime, ObsHeader, PgmRunByDate, ReceiverInfo, RinexObs,
@@ -2574,23 +2574,6 @@ fn nav_sort_key(record: &BroadcastRecord) -> (GnssSystem, u8, u32, u64, u8) {
         record.toc.tow_s.to_bits(),
         nav_message_rank(record.message),
     )
-}
-
-const fn nav_message_rank(message: NavMessage) -> u8 {
-    match message {
-        NavMessage::GpsLnav => 0,
-        NavMessage::GpsCnav => 1,
-        NavMessage::GpsCnav2 => 2,
-        NavMessage::QzssLnav => 3,
-        NavMessage::QzssCnav => 4,
-        NavMessage::QzssCnav2 => 5,
-        NavMessage::GalileoInav => 6,
-        NavMessage::GalileoFnav => 7,
-        NavMessage::GalileoUnclassified => 8,
-        NavMessage::BeidouD1 => 9,
-        NavMessage::BeidouD2 => 10,
-        NavMessage::NavicLnav => 11,
-    }
 }
 
 #[cfg(test)]

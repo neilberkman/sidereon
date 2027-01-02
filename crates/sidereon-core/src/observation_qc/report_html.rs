@@ -2,8 +2,11 @@ use std::fmt::Write as _;
 
 use crate::format::fmtnum::fixed_decimals;
 
-use super::report_text::{format_epoch_time, format_vec3_m, severity_label, system_rows};
-use super::{IntervalSource, ObservationQcHeader, ObservationQcReport};
+use super::report_text::{
+    format_antenna, format_epoch_time, format_interval, format_receiver, format_vec3_m,
+    severity_label, system_rows,
+};
+use super::ObservationQcReport;
 
 /// Render an [`ObservationQcReport`] as a self-contained HTML document.
 ///
@@ -164,50 +167,6 @@ fn cell(out: &mut String, value: &str, text: bool) {
         let _ = write!(out, "<td class=\"text\">{}</td>", escape_html(value));
     } else {
         let _ = write!(out, "<td>{}</td>", escape_html(value));
-    }
-}
-
-fn format_receiver(header: &ObservationQcHeader) -> Option<String> {
-    header.receiver.as_ref().and_then(|receiver| {
-        join_non_empty([
-            receiver.number.as_str(),
-            receiver.receiver_type.as_str(),
-            receiver.version.as_str(),
-        ])
-    })
-}
-
-fn format_antenna(header: &ObservationQcHeader) -> Option<String> {
-    header.antenna.as_ref().and_then(|antenna| {
-        join_non_empty([antenna.number.as_str(), antenna.antenna_type.as_str()])
-    })
-}
-
-fn join_non_empty<const N: usize>(parts: [&str; N]) -> Option<String> {
-    let joined = parts
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" / ");
-    (!joined.is_empty()).then_some(joined)
-}
-
-fn format_interval(report: &ObservationQcReport) -> Option<String> {
-    report.interval_s.map(|interval_s| {
-        format!(
-            "{} ({})",
-            fixed_decimals(interval_s, 3),
-            interval_source_label(report.interval_source)
-        )
-    })
-}
-
-fn interval_source_label(source: IntervalSource) -> &'static str {
-    match source {
-        IntervalSource::Override => "override",
-        IntervalSource::Header => "header",
-        IntervalSource::Inferred => "inferred",
-        IntervalSource::Unresolved => "unresolved",
     }
 }
 

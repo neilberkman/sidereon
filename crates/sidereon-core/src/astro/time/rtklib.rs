@@ -6,10 +6,13 @@ use super::civil::{
 };
 use super::exact::ExactSeconds;
 use super::gps_coord::{GPS_EPOCH_JDN, GPS_EPOCH_TO_J2000_WHOLE_S as GPS_ORIGIN_TO_J2000_S};
-use super::model::Instant;
-use super::scales::julian_day_number;
+use super::model::{Instant, TimeScale};
+use super::scales::{
+    julian_day_number, tdb_minus_tt_seconds, TDB_TCB_OFFSET_TDB0_S, TDB_TCB_RATE_L_B,
+    TT_TCG_RATE_L_G,
+};
 use crate::astro::constants::time::{
-    SECONDS_PER_DAY, SECONDS_PER_DAY_I64, SECONDS_PER_WEEK_I64 as SECONDS_PER_WEEK,
+    SECONDS_PER_DAY, SECONDS_PER_DAY_I64, SECONDS_PER_WEEK_I64 as SECONDS_PER_WEEK, TT_MINUS_TAI_S,
 };
 
 /// Julian date of the GPS time origin, 2444244.5, in tenths of a day.
@@ -30,6 +33,35 @@ fn nearest_day_shift(delta: f64) -> i64 {
 pub struct RtklibEpoch {
     whole_j2000_s: i64,
     fraction_s: f64,
+}
+
+/// Convert a TCG, TDB or TCB reading to terrestrial time.
+pub(crate) fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEpoch> {
+    let reference = RtklibEpoch::from_valid_civil(1977, 1, 1, 0, 0, TT_MINUS_TAI_S)?;
+    let tt_of_tdb = |tdb: RtklibEpoch| {
+        let (w, f) = tdb.parts();
+        let tdb_s = w as f64 + f;
+        let mut tdb_minus_tt = 0.0;
+        for _ in 0..3 {
+            tdb_minus_tt = tdb_minus_tt_seconds(tdb_s - tdb_minus_tt);
+        }
+        tdb.checked_add_seconds(-tdb_minus_tt)
+    };
+    match scale {
+        TimeScale::Tcg => {
+            let offset = -raw.seconds_since(reference) * TT_TCG_RATE_L_G;
+            raw.checked_add_seconds(offset)
+        }
+        TimeScale::Tdb => tt_of_tdb(raw),
+        TimeScale::Tcb => {
+            let offset = -raw.seconds_since(reference) * TDB_TCB_RATE_L_B;
+            let tdb = raw
+                .checked_add_seconds(offset)?
+                .checked_add_seconds(TDB_TCB_OFFSET_TDB0_S)?;
+            tt_of_tdb(tdb)
+        }
+        _ => None,
+    }
 }
 
 impl RtklibEpoch {

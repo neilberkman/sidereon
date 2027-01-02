@@ -27,8 +27,8 @@
 
 use crate::astro::covariance::{Covariance6, Covariance6Error};
 use crate::astro::ndm::{
-    self, covariance6_unit, mirror_lower_triangle6, read_lower_triangle6, FieldMap, KvnLine,
-    UnitMismatch, COVARIANCE6_KEYS,
+    self, covariance6_unit, impl_input_error_kind, mirror_lower_triangle6, read_lower_triangle6,
+    FieldMap, KvnLine, UnitMismatch, COVARIANCE6_KEYS,
 };
 use crate::astro::xml;
 use crate::format::fmtnum::fmt_num;
@@ -354,38 +354,7 @@ pub enum OemInputErrorKind {
     InvalidCivilTime,
 }
 
-impl fmt::Display for OemInputErrorKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Missing => "missing",
-            Self::NonFinite => "not finite",
-            Self::FloatParse => "invalid float",
-            Self::IntParse => "invalid integer",
-            Self::NotPositive => "not positive",
-            Self::Negative => "negative",
-            Self::OutOfRange => "out of range",
-            Self::InvalidCivilDate => "invalid civil date",
-            Self::InvalidCivilTime => "invalid civil time",
-        };
-        f.write_str(label)
-    }
-}
-
-impl From<&validate::FieldError> for OemInputErrorKind {
-    fn from(error: &validate::FieldError) -> Self {
-        match error {
-            validate::FieldError::Missing { .. } => Self::Missing,
-            validate::FieldError::NonFinite { .. } => Self::NonFinite,
-            validate::FieldError::FloatParse { .. } => Self::FloatParse,
-            validate::FieldError::IntParse { .. } => Self::IntParse,
-            validate::FieldError::NotPositive { .. } => Self::NotPositive,
-            validate::FieldError::Negative { .. } => Self::Negative,
-            validate::FieldError::OutOfRange { .. } => Self::OutOfRange,
-            validate::FieldError::InvalidCivilDate { .. } => Self::InvalidCivilDate,
-            validate::FieldError::InvalidCivilTime { .. } => Self::InvalidCivilTime,
-        }
-    }
-}
+impl_input_error_kind!(OemInputErrorKind);
 
 impl fmt::Display for OemError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

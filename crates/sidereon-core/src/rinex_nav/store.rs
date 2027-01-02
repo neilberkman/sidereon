@@ -17,10 +17,11 @@ use std::collections::BTreeSet;
 
 use super::{
     cnav_ura_nominal_m, gps_minus_utc_at_utc_j2000_s, is_beidou_geo, keplerian_max_dtoe_s,
-    parse_nav_file, week_tow_native_j2000_s, BeidouSppSignal, BroadcastGroupDelays, BroadcastIssue,
-    BroadcastRecord, CnavParameters, GlonassRecord, IonoCorrections, IonosphereFrame,
-    NavDiagnostic, NavHeader, NavMessage, NavParseError, SbasRecord, SkippedNavBlock,
-    EPHPOS_STEP_S, GLONASS_MAX_AGE_S, J2000_GPS_SECONDS_OF_WEEK, SBAS_MAX_AGE_S,
+    nav_message_rank, parse_nav_file, week_tow_native_j2000_s, BeidouSppSignal,
+    BroadcastGroupDelays, BroadcastIssue, BroadcastRecord, CnavParameters, GlonassRecord,
+    IonoCorrections, IonosphereFrame, NavDiagnostic, NavHeader, NavMessage, NavParseError,
+    SbasRecord, SkippedNavBlock, EPHPOS_STEP_S, GLONASS_MAX_AGE_S, J2000_GPS_SECONDS_OF_WEEK,
+    SBAS_MAX_AGE_S,
 };
 use super::{ephpos_stepped_tk, query_native_time, toe_native_j2000_s};
 use crate::astro::time::model::GnssWeekTow;
@@ -2019,23 +2020,6 @@ fn float_eq_bits(value: f64) -> Option<u64> {
         Some(0.0_f64.to_bits())
     } else {
         Some(value.to_bits())
-    }
-}
-
-fn nav_message_rank(message: NavMessage) -> u8 {
-    match message {
-        NavMessage::GpsLnav => 0,
-        NavMessage::GpsCnav => 1,
-        NavMessage::GpsCnav2 => 2,
-        NavMessage::QzssLnav => 3,
-        NavMessage::QzssCnav => 4,
-        NavMessage::QzssCnav2 => 5,
-        NavMessage::GalileoInav => 6,
-        NavMessage::GalileoFnav => 7,
-        NavMessage::GalileoUnclassified => 8,
-        NavMessage::BeidouD1 => 9,
-        NavMessage::BeidouD2 => 10,
-        NavMessage::NavicLnav => 11,
     }
 }
 

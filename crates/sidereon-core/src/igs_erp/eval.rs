@@ -5,9 +5,8 @@ use crate::astro::time::eop::MissingFieldPolicy;
 use crate::astro::time::model::{Instant, TimeScale};
 use crate::astro::time::scales::{
     lookup_jd_on_day, tai_utc_offset_s, tdb_minus_tt_seconds, utc_lookup_jd_from_mjd,
-    TDB_TCB_OFFSET_TDB0_S, TDB_TCB_RATE_L_B, TT_TCG_RATE_L_G,
 };
-use crate::astro::time::RtklibEpoch;
+use crate::astro::time::{coordinate_epoch_to_tt, RtklibEpoch};
 
 use super::zonal_tides::{zonal_tide_ut1r_correction, zonal_tide_ut1s_correction};
 use super::{
@@ -760,34 +759,6 @@ fn instant_to_utc_mjd(epoch: Instant) -> Result<(f64, f64), ErpError> {
         J2000_MIDNIGHT_JD + utc_day(utc) as f64 - f64::from(u8::from(inserted_second));
     let lookup_jd = lookup_jd_on_day(mjd_utc + MJD_TO_JD_OFFSET, midnight_jd);
     Ok((mjd_utc, tai_utc_offset_s(lookup_jd)))
-}
-
-fn coordinate_epoch_to_tt(raw: RtklibEpoch, scale: TimeScale) -> Option<RtklibEpoch> {
-    let reference = RtklibEpoch::from_valid_civil(1977, 1, 1, 0, 0, TT_MINUS_TAI_S)?;
-    let tt_of_tdb = |tdb: RtklibEpoch| {
-        let (w, f) = tdb.parts();
-        let tdb_s = w as f64 + f;
-        let mut tdb_minus_tt = 0.0;
-        for _ in 0..3 {
-            tdb_minus_tt = tdb_minus_tt_seconds(tdb_s - tdb_minus_tt);
-        }
-        tdb.checked_add_seconds(-tdb_minus_tt)
-    };
-    match scale {
-        TimeScale::Tcg => {
-            let offset = -raw.seconds_since(reference) * TT_TCG_RATE_L_G;
-            raw.checked_add_seconds(offset)
-        }
-        TimeScale::Tdb => tt_of_tdb(raw),
-        TimeScale::Tcb => {
-            let offset = -raw.seconds_since(reference) * TDB_TCB_RATE_L_B;
-            let tdb = raw
-                .checked_add_seconds(offset)?
-                .checked_add_seconds(TDB_TCB_OFFSET_TDB0_S)?;
-            tt_of_tdb(tdb)
-        }
-        _ => None,
-    }
 }
 
 /// `TAI - UTC` on the UTC day of an epoch.

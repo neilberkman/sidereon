@@ -39,6 +39,47 @@ pub(crate) use xml_tree::{
 #[cfg(test)]
 pub(crate) use xml_tree::leaf_descendants;
 
+// Each message has its own public error type. The field checks and their
+// descriptions are common to the four readers.
+macro_rules! impl_input_error_kind {
+    ($kind:ident) => {
+        impl core::fmt::Display for $kind {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                let label = match self {
+                    Self::Missing => "missing",
+                    Self::NonFinite => "not finite",
+                    Self::FloatParse => "invalid float",
+                    Self::IntParse => "invalid integer",
+                    Self::NotPositive => "not positive",
+                    Self::Negative => "negative",
+                    Self::OutOfRange => "out of range",
+                    Self::InvalidCivilDate => "invalid civil date",
+                    Self::InvalidCivilTime => "invalid civil time",
+                };
+                f.write_str(label)
+            }
+        }
+
+        impl From<&$crate::validate::FieldError> for $kind {
+            fn from(error: &$crate::validate::FieldError) -> Self {
+                match error {
+                    $crate::validate::FieldError::Missing { .. } => Self::Missing,
+                    $crate::validate::FieldError::NonFinite { .. } => Self::NonFinite,
+                    $crate::validate::FieldError::FloatParse { .. } => Self::FloatParse,
+                    $crate::validate::FieldError::IntParse { .. } => Self::IntParse,
+                    $crate::validate::FieldError::NotPositive { .. } => Self::NotPositive,
+                    $crate::validate::FieldError::Negative { .. } => Self::Negative,
+                    $crate::validate::FieldError::OutOfRange { .. } => Self::OutOfRange,
+                    $crate::validate::FieldError::InvalidCivilDate { .. } => Self::InvalidCivilDate,
+                    $crate::validate::FieldError::InvalidCivilTime { .. } => Self::InvalidCivilTime,
+                }
+            }
+        }
+    };
+}
+
+pub(crate) use impl_input_error_kind;
+
 #[cfg(test)]
 mod tests {
     use super::*;
