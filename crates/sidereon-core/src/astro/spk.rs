@@ -107,6 +107,7 @@
 
 extern crate alloc;
 
+use crate::astro::body_frames::spice_math::{mxm, rotate, rotmat};
 use crate::astro::constants::{
     astro::AU_KM,
     time::{J2000_JD, SECONDS_PER_DAY},
@@ -1472,58 +1473,6 @@ fn arcseconds_to_radians(arcseconds: f64) -> f64 {
     const DEGREES_PER_ARCSECOND: f64 = 1.0 / 3600.0;
     let degrees_per_radian = 180.0 / libm::acos(-1.0);
     (arcseconds * DEGREES_PER_ARCSECOND) / degrees_per_radian
-}
-
-/// SPICELIB `ROTATE`.
-fn rotate(angle: f64, axis: i32) -> Mat3 {
-    let s = libm::sin(angle);
-    let c = libm::cos(angle);
-    let (i1, i2, i3) = rotation_indices(axis);
-    let mut m = [[0.0; 3]; 3];
-    m[i1][i1] = 1.0;
-    m[i2][i1] = 0.0;
-    m[i3][i1] = 0.0;
-    m[i1][i2] = 0.0;
-    m[i2][i2] = c;
-    m[i3][i2] = -s;
-    m[i1][i3] = 0.0;
-    m[i2][i3] = s;
-    m[i3][i3] = c;
-    m
-}
-
-/// SPICELIB `ROTMAT`: `[angle]_axis * m1`.
-#[allow(clippy::needless_range_loop)] // transcribes the SPICELIB index loops
-fn rotmat(m1: &Mat3, angle: f64, axis: i32) -> Mat3 {
-    let s = libm::sin(angle);
-    let c = libm::cos(angle);
-    let (i1, i2, i3) = rotation_indices(axis);
-    let mut out = [[0.0; 3]; 3];
-    for i in 0..3 {
-        out[i1][i] = m1[i1][i];
-        out[i2][i] = c * m1[i2][i] + s * m1[i3][i];
-        out[i3][i] = -(s * m1[i2][i]) + c * m1[i3][i];
-    }
-    out
-}
-
-/// `ROTATE`/`ROTMAT` index selection: `INDEXS = (3, 1, 2, 3, 1)`, zero-based.
-fn rotation_indices(axis: i32) -> (usize, usize, usize) {
-    const INDEXS: [usize; 5] = [2, 0, 1, 2, 0];
-    let temp = axis.rem_euclid(3) as usize;
-    (INDEXS[temp], INDEXS[temp + 1], INDEXS[temp + 2])
-}
-
-/// SPICELIB `MXM`: `m1 * m2`.
-#[allow(clippy::needless_range_loop)] // transcribes the SPICELIB index loops
-fn mxm(m1: &Mat3, m2: &Mat3) -> Mat3 {
-    let mut out = [[0.0; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            out[i][j] = m1[i][0] * m2[0][j] + m1[i][1] * m2[1][j] + m1[i][2] * m2[2][j];
-        }
-    }
-    out
 }
 
 /// SPICELIB `MXMT`: `m1 * transpose(m2)`.

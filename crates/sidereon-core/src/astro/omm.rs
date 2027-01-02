@@ -97,8 +97,8 @@
 
 use crate::astro::constants::time::{SECONDS_PER_DAY, SECONDS_PER_DAY_I64};
 use crate::astro::ndm::{
-    self, check_unit, covariance6_unit, split_unit, FieldMap, KvnLine, UnitMismatch,
-    COVARIANCE6_KEYS,
+    self, check_unit, covariance6_unit, impl_input_error_kind, split_unit, FieldMap, KvnLine,
+    UnitMismatch, COVARIANCE6_KEYS,
 };
 use crate::astro::sgp4::{
     self, ElementSet, Error as Sgp4Error, JulianDate, Satellite, Sgp4InputErrorKind,
@@ -618,38 +618,7 @@ pub enum OmmInputErrorKind {
     InvalidCivilTime,
 }
 
-impl fmt::Display for OmmInputErrorKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Missing => "missing",
-            Self::NonFinite => "not finite",
-            Self::FloatParse => "invalid float",
-            Self::IntParse => "invalid integer",
-            Self::NotPositive => "not positive",
-            Self::Negative => "negative",
-            Self::OutOfRange => "out of range",
-            Self::InvalidCivilDate => "invalid civil date",
-            Self::InvalidCivilTime => "invalid civil time",
-        };
-        f.write_str(label)
-    }
-}
-
-impl From<&validate::FieldError> for OmmInputErrorKind {
-    fn from(error: &validate::FieldError) -> Self {
-        match error {
-            validate::FieldError::Missing { .. } => Self::Missing,
-            validate::FieldError::NonFinite { .. } => Self::NonFinite,
-            validate::FieldError::FloatParse { .. } => Self::FloatParse,
-            validate::FieldError::IntParse { .. } => Self::IntParse,
-            validate::FieldError::NotPositive { .. } => Self::NotPositive,
-            validate::FieldError::Negative { .. } => Self::Negative,
-            validate::FieldError::OutOfRange { .. } => Self::OutOfRange,
-            validate::FieldError::InvalidCivilDate { .. } => Self::InvalidCivilDate,
-            validate::FieldError::InvalidCivilTime { .. } => Self::InvalidCivilTime,
-        }
-    }
-}
+impl_input_error_kind!(OmmInputErrorKind);
 
 impl fmt::Display for OmmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

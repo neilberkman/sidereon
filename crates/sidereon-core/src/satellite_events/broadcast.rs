@@ -9,8 +9,8 @@ use crate::constants::{GPST_MINUS_BDT_S, HALF_WEEK_S, SECONDS_PER_HOUR};
 use crate::ephemeris::BroadcastEphemeris;
 use crate::id::{GnssSatelliteId, GnssSystem};
 use crate::rinex_nav::{
-    keplerian_health_excluded, keplerian_max_dtoe_s, keplerian_record_state, toe_native_j2000_s,
-    week_tow_native_j2000_s, BroadcastRecord, CnavParameters, NavMessage,
+    keplerian_health_excluded, keplerian_max_dtoe_s, keplerian_record_state, nav_message_rank,
+    toe_native_j2000_s, week_tow_native_j2000_s, BroadcastRecord, CnavParameters, NavMessage,
 };
 
 use super::orbit::positive;
@@ -223,23 +223,6 @@ const fn time_scale_discriminant(scale: TimeScale) -> u8 {
     }
 }
 
-const fn message_discriminant(message: NavMessage) -> u8 {
-    match message {
-        NavMessage::GpsLnav => 0,
-        NavMessage::GpsCnav => 1,
-        NavMessage::GpsCnav2 => 2,
-        NavMessage::QzssLnav => 3,
-        NavMessage::QzssCnav => 4,
-        NavMessage::QzssCnav2 => 5,
-        NavMessage::GalileoInav => 6,
-        NavMessage::GalileoFnav => 7,
-        NavMessage::GalileoUnclassified => 8,
-        NavMessage::BeidouD1 => 9,
-        NavMessage::BeidouD2 => 10,
-        NavMessage::NavicLnav => 11,
-    }
-}
-
 fn cmp_week_tow(a: GnssWeekTow, b: GnssWeekTow) -> Ordering {
     time_scale_discriminant(a.system)
         .cmp(&time_scale_discriminant(b.system))
@@ -271,9 +254,7 @@ fn cmp_transmitted(a: &Transmitted<'_>, b: &Transmitted<'_>) -> Ordering {
         .total_cmp(&b.transmitted_s)
         .then_with(|| a.toe_s.total_cmp(&b.toe_s))
         .then_with(|| a.healthy.cmp(&b.healthy))
-        .then_with(|| {
-            message_discriminant(a.record.message).cmp(&message_discriminant(b.record.message))
-        })
+        .then_with(|| nav_message_rank(a.record.message).cmp(&nav_message_rank(b.record.message)))
         .then_with(|| a.record.sv_health.total_cmp(&b.record.sv_health))
         .then_with(|| cmp_week_tow(a.record.toe, b.record.toe))
         .then_with(|| cmp_week_tow(a.record.toc, b.record.toc))
@@ -301,11 +282,11 @@ fn cmp_transmitted(a: &Transmitted<'_>, b: &Transmitted<'_>) -> Ordering {
         .then_with(|| {
             a.record
                 .issue_of_data
-                .map(|issue| (issue.issue, message_discriminant(issue.message)))
+                .map(|issue| (issue.issue, nav_message_rank(issue.message)))
                 .cmp(
                     &b.record
                         .issue_of_data
-                        .map(|issue| (issue.issue, message_discriminant(issue.message))),
+                        .map(|issue| (issue.issue, nav_message_rank(issue.message))),
                 )
         })
         .then_with(|| a.record.week.cmp(&b.record.week))
@@ -369,7 +350,7 @@ fn dedup_key(data_set: &Transmitted<'_>) -> Option<DataSetDedupKey> {
         None => None,
     };
     Some(DataSetDedupKey {
-        message: message_discriminant(data_set.record.message),
+        message: nav_message_rank(data_set.record.message),
         toe_s: canonical_bits(data_set.toe_s)?,
         toe_system: time_scale_discriminant(data_set.record.toe.system),
         toe_week: data_set.record.toe.week,

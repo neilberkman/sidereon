@@ -339,6 +339,24 @@ pub enum NavMessage {
     NavicLnav,
 }
 
+/// Stable ordering of broadcast message families for sorting and ties.
+pub(crate) const fn nav_message_rank(message: NavMessage) -> u8 {
+    match message {
+        NavMessage::GpsLnav => 0,
+        NavMessage::GpsCnav => 1,
+        NavMessage::GpsCnav2 => 2,
+        NavMessage::QzssLnav => 3,
+        NavMessage::QzssCnav => 4,
+        NavMessage::QzssCnav2 => 5,
+        NavMessage::GalileoInav => 6,
+        NavMessage::GalileoFnav => 7,
+        NavMessage::GalileoUnclassified => 8,
+        NavMessage::BeidouD1 => 9,
+        NavMessage::BeidouD2 => 10,
+        NavMessage::NavicLnav => 11,
+    }
+}
+
 impl NavMessage {
     /// Whether this is a GPS/QZSS CNAV-family message.
     pub const fn is_cnav_family(self) -> bool {
