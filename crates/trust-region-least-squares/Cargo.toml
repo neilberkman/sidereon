@@ -24,6 +24,7 @@ exclude = [
     "CHANGELOG.md",
     # Unit tests in a file of their own, behind `cfg(test)`.
     "src/**/*_tests.rs",
+    "src/**/test_*.rs",
     "target",
 ]
 

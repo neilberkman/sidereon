@@ -14,7 +14,7 @@ keywords = ["gnss", "sp3", "positioning", "rtk", "ppp"]
 categories = ["science", "simulation"]
 
 # Tests stay in the git repository.
-exclude = ["tests/**"]
+exclude = ["tests/**", "src/**/test_*.rs"]
 
 [dependencies]
 # The complete engine. The ergonomic surface here adds no modeling logic of its

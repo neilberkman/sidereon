@@ -19,8 +19,8 @@ CRATES = ("trust-region-least-squares", "sidereon-core", "sidereon")
 REPOSITORY_ONLY = re.compile(
     r"^(tests|benches|examples|fixtures-generators|scripts)/|^CHANGELOG\.md$"
     # modules that only a test build compiles
-    r"|^src/(.*/)?(tests/.*|tests\.rs|[^/]*_tests\.rs)$"
-    r"|^src/(test_[^/]*|measurement_oracle)\.rs$|^src/spp/[^/]*_certificate\.rs$"
+    r"|^src/(.*/)?(tests/.*|tests\.rs|[^/]*_tests\.rs|test_[^/]*\.rs)$"
+    r"|^src/measurement_oracle\.rs$|^src/spp/[^/]*_certificate\.rs$"
 )
 # cargo writes these itself, the manifest in a normalized form
 WRITTEN_BY_CARGO = {".cargo_vcs_info.json", "Cargo.lock", "Cargo.toml", "Cargo.toml.orig"}
@@ -36,11 +36,15 @@ for crate in CRATES:
     name = f"{crate}-{package['version']}"
     path = os.path.join(metadata["target_directory"], "package", f"{name}.crate")
     with tarfile.open(path) as archive:
-        packed = {
-            member.name.split("/", 1)[1]: archive.extractfile(member).read()
-            for member in archive
-            if member.isfile()
-        }
+        packed = {}
+        for member in archive:
+            if member.isfile():
+                if not member.name.startswith(f"{name}/"):
+                    problems.append(f"{name} contains {member.name} outside its root")
+                    continue
+                packed[member.name[len(name) + 1:]] = archive.extractfile(member).read()
+    if not packed.get("LICENSE", b"").strip():
+        problems.append(f"{name} needs a nonempty LICENSE at its root")
     listed = subprocess.check_output(["git", "-C", folder, "ls-files", "-z"], text=True)
     tracked = [file for file in listed.split("\0") if file]
     wanted = {file for file in tracked if not REPOSITORY_ONLY.search(file)} - WRITTEN_BY_CARGO
