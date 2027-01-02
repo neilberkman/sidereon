@@ -396,6 +396,7 @@ impl Dd {
     /// 1.4 for the reduction. For `k = 0` the result is `p`.
     ///
     /// Elsewhere `exp(x)` is at most 3.42 times the result: `3.42 * 4.1 + 2`.
+    #[cfg(test)]
     pub(crate) fn exp_m1(self) -> Self {
         if !self.in_range(-620.0, 620.0) {
             return Self::NAN;
@@ -460,6 +461,7 @@ impl Dd {
     /// products of the leading parts, so what is rounded is below `2^-146`.
     /// The exponent has an absolute error below `620 * 2^-110.8`, 22.3, which
     /// is the relative error of the result, and [`exp_scaled`] adds 4.1.
+    #[cfg(test)]
     pub(crate) fn pow(self, y: Self) -> Self {
         if y.hi == 0.0 && !self.hi.is_nan() {
             return Self::ONE;
@@ -496,6 +498,7 @@ impl Dd {
     /// of `pow`. Up to the eighth power by at most four products with 5 each, so
     /// that `x^n` has `5 (n - 1)`. A reciprocal adds 15. Larger powers are
     /// [`Dd::pow`] of `|x|`.
+    #[cfg(test)]
     pub(crate) fn powi(self, n: i32) -> Self {
         let size = n.unsigned_abs();
         if size > 8 {
@@ -689,6 +692,7 @@ impl Dd {
     ///
     /// For `x < 0`, `ln(1 - Q(-x))`. A relative change of `Q(-x) <= 1/2`
     /// counts at most `1/ln 2` times: `20.1/0.69`, and 1.1 for the logarithm.
+    #[cfg(test)]
     pub(crate) fn ln_normal_tail(self) -> Self {
         if self.hi < 0.0 {
             return (-(-self).normal_tail()).ln_1p();

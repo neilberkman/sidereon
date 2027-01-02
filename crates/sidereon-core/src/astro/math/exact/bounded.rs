@@ -111,6 +111,7 @@ pub(crate) trait Kernel: Real {
     /// The magnitude of the value, as a size (see [`UpperBound`]).
     fn size(self) -> Self::Bound;
     /// The value, if it is an integer below `2^31` in magnitude.
+    #[cfg(test)]
     fn integer(self) -> Option<i32>;
     fn round(self, error: Self::Bound, rounding: Rounding) -> Result<f64, f64>;
 
@@ -132,8 +133,10 @@ pub(crate) trait Kernel: Real {
         let (v, own) = self.raw_sqrt();
         (v, own.plus(d.over(v.size(), Self::Bound::ZERO)))
     }
+    #[cfg(test)]
     fn raw_powi(self, n: i32) -> Raw<Self>;
     fn raw_normal_tail(self) -> Raw<Self>;
+    #[cfg(test)]
     fn raw_ln_normal_tail(self) -> Raw<Self>;
     /// The sum, product and quotient of numbers with errors. The size of the
     /// quotient's own error is that of its value.
@@ -211,6 +214,7 @@ pub(crate) trait Kernel: Real {
     /// at most `d` times the other one, enlarged by `d`.
     fn sin_cos_with_errors(self, d: Self::Bound) -> (Raw<Self>, Raw<Self>);
     /// `x^y` in one step, if the number has such a function.
+    #[cfg(test)]
     fn direct_pow(self, y: Self) -> Option<Self>;
     /// Below this, `exp(x)` is taken as zero with the second number as bound.
     fn exp_underflow() -> (f64, Self::Bound);
@@ -240,6 +244,7 @@ impl Kernel for Dd {
         Narrow::of(self.hi)
     }
     #[inline(always)]
+    #[cfg(test)]
     fn integer(self) -> Option<i32> {
         let n = self.hi as i32;
         (self.lo == 0.0 && f64::from(n) == self.hi && n.unsigned_abs() < 1 << 31).then_some(n)
@@ -346,6 +351,7 @@ impl Kernel for Dd {
         (v, Narrow::of_root(3.13, v.hi, d))
     }
     #[inline(always)]
+    #[cfg(test)]
     fn raw_powi(self, n: i32) -> Raw<Self> {
         Self::powi(self, n).with_function_error()
     }
@@ -362,6 +368,7 @@ impl Kernel for Dd {
         Self::normal_tail(self).with_function_error()
     }
     #[inline(always)]
+    #[cfg(test)]
     fn raw_ln_normal_tail(self) -> Raw<Self> {
         Self::ln_normal_tail(self).with_function_error()
     }
@@ -379,6 +386,7 @@ impl Kernel for Dd {
         (self, Narrow::of_growing_function(64.0, self.hi, more, d))
     }
     #[inline(always)]
+    #[cfg(test)]
     fn direct_pow(self, y: Self) -> Option<Self> {
         let v = Self::pow(self, y);
         (!Kernel::is_nan(v)).then_some(v)
@@ -492,6 +500,7 @@ impl<const N: usize> Kernel for Wide<N> {
         let fraction = self.magnitude().scale(-self.exponent()).nearest_f64();
         Scaled::new(fraction, self.exponent())
     }
+    #[cfg(test)]
     fn integer(self) -> Option<i32> {
         let double = self.nearest_f64();
         let equal = self.order(Self::from_f64(double)) == Some(Ordering::Equal);
@@ -718,6 +727,7 @@ impl<const N: usize> Kernel for Wide<N> {
     fn raw_sqrt(self) -> Raw<Self> {
         Self::with_error(self.sqrt_exact(), Self::ROOT_ERROR_UNITS)
     }
+    #[cfg(test)]
     fn raw_powi(self, n: i32) -> Raw<Self> {
         let (value, exact) = self.integer_power(n);
         if exact {
@@ -743,6 +753,7 @@ impl<const N: usize> Kernel for Wide<N> {
     fn raw_normal_tail(self) -> Raw<Self> {
         self.with_tail_error(Self::normal_tail(self))
     }
+    #[cfg(test)]
     fn raw_ln_normal_tail(self) -> Raw<Self> {
         let value = Self::ln_normal_tail(self);
         if Self::is_negative(self) {
@@ -756,6 +767,7 @@ impl<const N: usize> Kernel for Wide<N> {
         (self, self.size().times(unit))
     }
     /// None: `exp(y ln x)` carries the errors for every size of the exponent.
+    #[cfg(test)]
     fn direct_pow(self, _: Self) -> Option<Self> {
         None
     }
@@ -1104,6 +1116,7 @@ impl<T: Kernel> Real for Bounded<T> {
     }
 
     #[inline(always)]
+    #[cfg(test)]
     fn exp_m1(self) -> Self {
         if self.is_exact_zero() {
             return self;
@@ -1140,6 +1153,7 @@ impl<T: Kernel> Real for Bounded<T> {
     /// `db (|ln a| + d) + |b| d`, where `d = da/(a - da)`. Outside the range of
     /// that function, and for a number without it, the result is
     /// `exp(y ln x)`.
+    #[cfg(test)]
     fn pow(self, y: Self) -> Self {
         let integer = y.value().integer().filter(|_| y.is_exact());
         if integer == Some(0) {
@@ -1175,6 +1189,7 @@ impl<T: Kernel> Real for Bounded<T> {
     /// so `d = da/(|a| - da)` covers both. An argument that may be zero is
     /// multiplied out for `n > 0`. `x^0` is 1 for every number, but not for what
     /// may be none.
+    #[cfg(test)]
     fn powi(self, n: i32) -> Self {
         match n {
             0 if self.error().is_infinite() => return Self::open(),
@@ -1294,6 +1309,7 @@ impl<T: Kernel> Real for Bounded<T> {
     /// `a + 1` in magnitude, and it grows by at most `da` over the interval.
     /// For `a < 0`, `phi(a)/Q(a) <= 2 phi(a) <= 2 (|a| + 1) Q(|a|)`, and
     /// `Q(|a|) <= |ln Q(a)|`.
+    #[cfg(test)]
     fn ln_normal_tail(self) -> Self {
         let one = T::Bound::of(1.0);
         let (limit, least) = T::tail_underflow();
@@ -1407,6 +1423,7 @@ macro_rules! plain_real {
             fn exp(self) -> Self {
                 Self::exp(self)
             }
+            #[cfg(test)]
             fn exp_m1(self) -> Self {
                 Self::exp_m1(self)
             }
@@ -1416,9 +1433,11 @@ macro_rules! plain_real {
             fn ln_1p(self) -> Self {
                 Self::ln_1p(self)
             }
+            #[cfg(test)]
             fn pow(self, y: Self) -> Self {
                 Self::pow(self, y)
             }
+            #[cfg(test)]
             fn powi(self, n: i32) -> Self {
                 self.raw_powi(n).0
             }
@@ -1431,6 +1450,7 @@ macro_rules! plain_real {
             fn normal_tail(self) -> Self {
                 Self::normal_tail(self)
             }
+            #[cfg(test)]
             fn ln_normal_tail(self) -> Self {
                 Self::ln_normal_tail(self)
             }

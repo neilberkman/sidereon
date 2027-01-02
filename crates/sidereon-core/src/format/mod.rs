@@ -8,41 +8,16 @@
 //! default value for a malformed record. The API makes "skip with a reason" the
 //! ordinary path.
 
-#![allow(dead_code)]
-
 /// Character-boundary-safe fixed-width column helpers.
 pub(crate) mod columns;
 /// Format-faithful numeric formatting helpers.
 pub(crate) mod fmtnum;
-/// KVN tokenizer and key/value field map.
+/// KVN key/value field map.
 pub(crate) mod kvn;
-/// Logical-record grouping helpers.
-pub(crate) mod records;
 /// Whitespace-token scanner helpers.
 pub(crate) mod tokens;
 
 use crate::validate::FieldError;
-
-/// Sans-I/O reader entry points for an in-memory format.
-pub(crate) trait FormatReader {
-    /// The value produced by this reader.
-    type Output;
-
-    /// Read a value from an in-memory UTF-8 string.
-    fn read_str(&self, input: &str) -> Parsed<Self::Output>;
-
-    /// Read a value from an in-memory byte slice.
-    fn read_bytes(&self, input: &[u8]) -> Parsed<Self::Output>;
-}
-
-/// Sans-I/O writer entry point for an in-memory format.
-pub(crate) trait FormatWriter {
-    /// The value consumed by this writer.
-    type Input;
-
-    /// Write a value into a newly allocated string.
-    fn write_string(&self, value: &Self::Input) -> String;
-}
 
 /// A parsed value plus diagnostics collected while reading it.
 #[derive(Debug, Clone)]

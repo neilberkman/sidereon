@@ -165,20 +165,16 @@ impl NrlmsiseOutput {
 /// cross terms on). Entry 9 set to `-1` selects Ap-history mode and requires
 /// [`NrlmsiseInput::ap_array`].
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Flags {
     /// Caller-set variation switches.
     pub switches: [i32; 24],
-    #[allow(dead_code)]
-    sw: [f64; 24],
-    #[allow(dead_code)]
-    swc: [f64; 24],
 }
 
 impl Flags {
-    /// Build flags from a raw switch vector, deriving the internal `sw`/`swc`.
+    /// Build flags from a raw switch vector.
     pub fn new(switches: [i32; 24]) -> Self {
-        let (sw, swc) = derive_switches(&switches);
-        Self { switches, sw, swc }
+        Self { switches }
     }
 
     /// Reference standard flags: CGS output, all variations on (the

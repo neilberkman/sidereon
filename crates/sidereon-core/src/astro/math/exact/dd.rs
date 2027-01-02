@@ -66,6 +66,7 @@ pub(super) fn two_prod(a: f64, b: f64) -> (f64, f64) {
 }
 
 /// Dekker's product, for factors below `2^995` in magnitude.
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 #[inline(always)]
 pub(super) fn two_prod_split(a: f64, b: f64) -> (f64, f64) {
     // 2^27 + 1.

@@ -2,7 +2,7 @@
 //! doubles, rounded once.
 //!
 //! A model writes its equations once, as a [`Formula`] over the number type
-//! [`Real`], and calls [`nearest`] or [`upward`]:
+//! [`Real`], and calls [`nearest`]:
 //!
 //! ```text
 //! struct Mapping { elevation: f64, a: f64 }
@@ -280,12 +280,15 @@ pub(crate) trait Real:
     fn sqrt(self) -> Self;
     fn exp(self) -> Self;
     /// `exp(x) - 1`.
+    #[cfg(test)]
     fn exp_m1(self) -> Self;
     fn ln(self) -> Self;
     /// `ln(1 + x)`.
     fn ln_1p(self) -> Self;
     /// `x^y` for `x > 0`; also `0^y` for `y > 0`, and `x^0 = 1` for every number.
+    #[cfg(test)]
     fn pow(self, y: Self) -> Self;
+    #[cfg(test)]
     fn powi(self, n: i32) -> Self;
     fn sin_cos(self) -> (Self, Self);
     /// The angle of the point `(x, self)`, in `(-pi, pi]`; 0 for the origin.
@@ -293,6 +296,7 @@ pub(crate) trait Real:
     /// `Q(x)`, the integral of the standard normal density from `x` up.
     fn normal_tail(self) -> Self;
     /// `ln Q(x)`.
+    #[cfg(test)]
     fn ln_normal_tail(self) -> Self;
     /// The `x` with `Q(x) = p` for `0 < p < 1`.
     fn normal_tail_inverse(self) -> Self;
@@ -314,6 +318,7 @@ pub(crate) trait Real:
     }
 
     /// `acos x`, the angle of `(x, sqrt(1 - x^2))`, as [`Real::asin`].
+    #[cfg(test)]
     fn acos(self) -> Self {
         ((-self + 1.0) * (self + 1.0)).sqrt().atan2(self)
     }
@@ -321,6 +326,7 @@ pub(crate) trait Real:
     /// `sinh x`: with `m = exp(|x|) - 1`, half of `m + m/(m + 1)`, two terms of
     /// one sign. For a [`Dd`], in units of `u^2`: `m` has 21, the quotient, at
     /// most half of the sum, 2 + 15 more, and the sum 3: `21 + 17/2 + 3`.
+    #[cfg(test)]
     fn sinh(self) -> Self {
         let m = self.abs().exp_m1();
         let result = (m + m / (m + 1.0)).scale(-1);
@@ -334,6 +340,7 @@ pub(crate) trait Real:
     /// `cosh x`: half of `e + 1/e` for `e = exp(|x|)`. For a [`Dd`], in units of
     /// `u^2`: `4.1 tanh |x|` for `e`, `15/(e^2 + 1)` for the reciprocal and 3 for
     /// the sum, at most 10.5.
+    #[cfg(test)]
     fn cosh(self) -> Self {
         let e = self.abs().exp();
         (e + Self::from(1.0) / e).scale(-1)
@@ -344,6 +351,7 @@ pub(crate) trait Real:
     /// [`Dd`], in units of `u^2`: 21 for `m`, counted `2/(m + 2)` times, 2 for
     /// the sum, 15 for the quotient. Above 1 the quotient is below 0.32 of the
     /// result, and the difference has 3.
+    #[cfg(test)]
     fn tanh(self) -> Self {
         let a = self.abs();
         let result = if a.to_f64() > 1.0 {
@@ -376,6 +384,7 @@ pub(crate) trait Real:
     }
 
     /// `self * factor + addend`.
+    #[cfg(test)]
     fn mul_add(self, factor: f64, addend: Self) -> Self {
         self * factor + addend
     }
@@ -442,6 +451,7 @@ pub(crate) fn nearest<const M: usize>(formula: &impl Formula<M>) -> Result<[f64;
 }
 
 /// The smallest doubles that are not below the results of `formula`.
+#[cfg(test)]
 pub(crate) fn upward<const M: usize>(formula: &impl Formula<M>) -> Result<[f64; M], Undecided<M>> {
     rounded(formula, Rounding::Up)
 }

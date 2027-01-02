@@ -194,6 +194,7 @@ pub(super) static EXP_TABLE: [Dd; 128] = [
 ];
 
 /// `2^(j/128) - 1` for `j` from -64 to 64.
+#[cfg(test)]
 pub(super) static EXP_M1_TABLE: [Dd; 129] = [
     dd(0xbfd2_bec3_3301_8867, 0x3c60_8b2f_b136_6ea9),
     dd(0xbfd2_7fdb_15e8_4a82, 0xbc62_8956_67ff_0b0d),

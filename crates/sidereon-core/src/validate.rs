@@ -5,8 +5,6 @@
 //! computational kernels stay focused on their numerical recipes; callers map
 //! [`FieldError`] into their local error enums at the boundary.
 
-#![allow(dead_code)]
-
 use core::fmt::Write as _;
 use core::str::FromStr;
 

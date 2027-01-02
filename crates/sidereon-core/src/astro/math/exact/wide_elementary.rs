@@ -192,6 +192,7 @@ impl<const N: usize> Wide<N> {
     }
 
     /// `exp(x) - 1` for `|x| < 2^59`.
+    #[cfg(test)]
     pub(super) fn exp_m1(self) -> Self {
         if !self.within(59) {
             return Self::NAN;
@@ -243,6 +244,7 @@ impl<const N: usize> Wide<N> {
     }
 
     /// `x^y` for `x > 0` with `|y ln x| < 2^59`, `0^y` for `y > 0`, `x^0 = 1`.
+    #[cfg(test)]
     pub(super) fn pow(self, y: Self) -> Self {
         if y.is_zero() && !self.is_nan() {
             return Self::one();
@@ -254,6 +256,7 @@ impl<const N: usize> Wide<N> {
     }
 
     /// `x^n` by repeated squaring, and whether it is exact.
+    #[cfg(test)]
     pub(super) fn integer_power(self, n: i32) -> (Self, bool) {
         if self.is_nan() {
             return (self, false);
