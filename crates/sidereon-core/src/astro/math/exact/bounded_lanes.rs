@@ -772,6 +772,7 @@ impl<const N: usize> Real for BoundedLanes<N> {
     }
 
     #[inline(always)]
+    #[cfg(test)]
     fn exp_m1(self) -> Self {
         self.slow(Real::exp_m1)
     }
@@ -834,11 +835,13 @@ impl<const N: usize> Real for BoundedLanes<N> {
     }
 
     #[inline(always)]
+    #[cfg(test)]
     fn pow(self, y: Self) -> Self {
         self.slow_pair(y, Real::pow)
     }
 
     #[inline(always)]
+    #[cfg(test)]
     fn powi(self, n: i32) -> Self {
         let lanes = self.lanes();
         Self::from_lanes(lanes.map(|x| BoundedLanes::from_bounded(x.to_bounded().powi(n))))
@@ -999,6 +1002,7 @@ impl<const N: usize> Real for BoundedLanes<N> {
     }
 
     #[inline(always)]
+    #[cfg(test)]
     fn ln_normal_tail(self) -> Self {
         self.slow(Real::ln_normal_tail)
     }

@@ -32,26 +32,8 @@ pub(crate) fn element_children<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'
     node.children().filter(Node::is_element).collect()
 }
 
-/// The first child element of `node` named `tag`.
-pub(crate) fn child_element<'a, 'input>(
-    node: Node<'a, 'input>,
-    tag: &str,
-) -> Option<Node<'a, 'input>> {
-    node.children()
-        .find(|child| child.is_element() && child.tag_name().name() == tag)
-}
-
-/// Every child element of `node` named `tag`, in document order.
-pub(crate) fn child_elements<'a, 'input>(
-    node: Node<'a, 'input>,
-    tag: &str,
-) -> Vec<Node<'a, 'input>> {
-    node.children()
-        .filter(|child| child.is_element() && child.tag_name().name() == tag)
-        .collect()
-}
-
 /// Every element below `node` that has no element children, in document order.
+#[cfg(test)]
 pub(crate) fn leaf_descendants<'a, 'input>(node: Node<'a, 'input>) -> Vec<Node<'a, 'input>> {
     node.descendants()
         .skip(1)
@@ -142,8 +124,14 @@ mod tests {
         assert_eq!(units_attribute(leaves[0]), Some("km"));
         assert_eq!(leaf_text(leaves[1]), "");
         assert_eq!(element_children(doc.root_element()).len(), 2);
-        assert!(child_element(doc.root_element(), "block").is_some());
-        assert_eq!(child_elements(doc.root_element(), "X").len(), 1);
+        assert_eq!(
+            element_children(doc.root_element())[1].tag_name().name(),
+            "block"
+        );
+        assert_eq!(
+            element_children(doc.root_element())[0].tag_name().name(),
+            "X"
+        );
     }
 
     #[test]

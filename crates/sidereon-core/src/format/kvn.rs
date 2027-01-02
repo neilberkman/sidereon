@@ -1,18 +1,4 @@
-//! KVN tokenization and field lookup helpers.
-
-/// Tokenize `KEY = VALUE` lines into trimmed key/value pairs.
-pub(crate) fn tokenize(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() {
-                return None;
-            }
-            let (key, value) = line.split_once('=')?;
-            Some((key.trim().to_string(), value.trim().to_string()))
-        })
-        .collect()
-}
+//! KVN field lookup.
 
 /// A keyword that occurs more than once in one scope with different values.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,11 +28,6 @@ impl FieldMap {
     /// Build a field map from already tokenized pairs.
     pub(crate) fn from_pairs(fields: Vec<(String, String)>) -> Self {
         Self { fields }
-    }
-
-    /// Tokenize text as KVN and build a field map.
-    pub(crate) fn parse(text: &str) -> Self {
-        Self::from_pairs(tokenize(text))
     }
 
     /// Return the value of the first occurrence of `key`.
@@ -113,23 +94,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tokenize_ignores_blank_and_non_kv_lines() {
-        let fields = tokenize(
-            "\n\
-             OBJECT_NAME = ISS\n\
-             no equals here\n\
-             MEAN_MOTION= 15.5 \n",
-        );
-        assert_eq!(
-            fields,
-            vec![
-                ("OBJECT_NAME".to_string(), "ISS".to_string()),
-                ("MEAN_MOTION".to_string(), "15.5".to_string()),
-            ]
-        );
-    }
-
-    #[test]
     fn field_map_get_is_first_occurrence_get_last_is_last() {
         let map = FieldMap::from_pairs(vec![
             ("A".to_string(), String::new()),
@@ -173,12 +137,5 @@ mod tests {
             })
         );
         assert_eq!(map.first_conflict(|key| key == "A"), None);
-    }
-
-    #[test]
-    fn parse_calls_tokenize() {
-        let map = FieldMap::parse("A = 1\nB = 2\n");
-        assert_eq!(map.get("A"), Some("1"));
-        assert_eq!(map.get_last("B"), Some("2"));
     }
 }

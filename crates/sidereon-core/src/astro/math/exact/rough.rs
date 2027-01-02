@@ -400,6 +400,7 @@ impl<const N: usize> Real for Rough<N> {
         }
     }
 
+    #[cfg(test)]
     fn exp_m1(self) -> Self {
         self.slow(Real::exp_m1)
     }
@@ -442,10 +443,12 @@ impl<const N: usize> Real for Rough<N> {
         self.slow(Real::ln_1p)
     }
 
+    #[cfg(test)]
     fn pow(self, y: Self) -> Self {
         BoundedLanes::from(self).pow(y.into()).into()
     }
 
+    #[cfg(test)]
     fn powi(self, n: i32) -> Self {
         BoundedLanes::from(self).powi(n).into()
     }
@@ -526,6 +529,7 @@ impl<const N: usize> Real for Rough<N> {
         self.slow(Real::normal_tail)
     }
 
+    #[cfg(test)]
     fn ln_normal_tail(self) -> Self {
         self.slow(Real::ln_normal_tail)
     }

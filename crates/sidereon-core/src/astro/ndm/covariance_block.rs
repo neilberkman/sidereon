@@ -1,7 +1,6 @@
 //! Shared CCSDS Navigation Data Message 6x6 covariance-block primitives.
 
-use crate::astro::covariance::{Covariance6, Covariance6Error, Mat6};
-use crate::format::fmtnum::fmt_num;
+use crate::astro::covariance::Mat6;
 use crate::validate::{self, FieldError};
 
 use super::FieldMap;
@@ -56,16 +55,6 @@ pub(crate) const COVARIANCE6_POSITIONS: [(usize, usize); 21] = [
     (5, 5),
 ];
 
-/// Read a CCSDS 6x6 lower-triangle covariance block from KVN fields.
-pub(crate) fn read_covariance6(map: &FieldMap) -> Result<Covariance6, FieldError> {
-    let mut lower = [0.0_f64; 21];
-    for (slot, key) in lower.iter_mut().zip(COVARIANCE6_KEYS) {
-        let raw = map.get(key).ok_or(FieldError::Missing { field: key })?;
-        *slot = validate::strict_f64(raw, key)?;
-    }
-    covariance6_from_lower_triangle(&lower)
-}
-
 /// Read the 21 lower-triangle values of a CCSDS 6x6 covariance block from KVN
 /// fields exactly as stated, in [`COVARIANCE6_KEYS`] order. Each must be a
 /// finite number; the matrix is not otherwise checked, since a matrix printed
@@ -91,29 +80,6 @@ pub(crate) fn mirror_lower_triangle6(lower: &[f64; 21]) -> Mat6 {
     matrix
 }
 
-/// Build a validated [`Covariance6`] from its 21 lower-triangle values in
-/// [`COVARIANCE6_KEYS`] order, mirroring each value across the diagonal.
-pub(crate) fn covariance6_from_lower_triangle(
-    lower: &[f64; 21],
-) -> Result<Covariance6, FieldError> {
-    let mut matrix: Mat6 = [[0.0_f64; 6]; 6];
-    for ((row, col), value) in COVARIANCE6_POSITIONS.into_iter().zip(lower.iter().copied()) {
-        matrix[row][col] = value;
-        matrix[col][row] = value;
-    }
-    Covariance6::try_from_matrix(matrix).map_err(map_covariance6_error)
-}
-
-/// The lower-triangle values of a [`Covariance6`] in [`COVARIANCE6_KEYS`] order.
-pub(crate) fn covariance6_lower_triangle(cov: &Covariance6) -> [f64; 21] {
-    let matrix = cov.as_matrix();
-    let mut lower = [0.0_f64; 21];
-    for (slot, (row, col)) in lower.iter_mut().zip(COVARIANCE6_POSITIONS) {
-        *slot = matrix[row][col];
-    }
-    lower
-}
-
 /// The unit CCSDS 502.0-B-3 tables 3-3, 4-3 and 8-7 give a 6x6 covariance
 /// keyword: `km**2` for two position components, `km**2/s` for one position
 /// and one velocity component, and `km**2/s**2` for two velocity components.
@@ -133,60 +99,10 @@ pub(crate) fn covariance6_unit(key: &str) -> Option<&'static [&'static str]> {
     })
 }
 
-/// Write a CCSDS 6x6 lower-triangle covariance block as KVN lines.
-pub(crate) fn write_covariance6(cov: &Covariance6) -> Vec<String> {
-    covariance6_lower_triangle(cov)
-        .into_iter()
-        .zip(COVARIANCE6_KEYS)
-        .map(|(value, key)| format!("{key} = {}", fmt_num(value)))
-        .collect()
-}
-
-/// Map covariance validation failures into the shared field-error vocabulary.
-///
-/// Non-finite values map to [`FieldError::NonFinite`], asymmetric matrices map
-/// to [`FieldError::OutOfRange`] because the symmetry relation is outside the
-/// accepted tolerance, and non-PSD matrices map to [`FieldError::NotPositive`].
-fn map_covariance6_error(error: Covariance6Error) -> FieldError {
-    match error {
-        Covariance6Error::NonFinite => FieldError::NonFinite {
-            field: "covariance",
-        },
-        Covariance6Error::Asymmetric => FieldError::OutOfRange {
-            field: "covariance",
-            min: 0.0,
-            max: 0.0,
-            upper_inclusive: true,
-        },
-        Covariance6Error::NotPositiveSemidefinite => FieldError::NotPositive {
-            field: "covariance",
-        },
-        Covariance6Error::NotFactorizable | Covariance6Error::InvalidInterpolationParameter => {
-            FieldError::OutOfRange {
-                field: "covariance",
-                min: 0.0,
-                max: 0.0,
-                upper_inclusive: true,
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::astro::ndm::tokenize;
-
-    #[test]
-    fn covariance6_round_trips_through_kvn_lines() {
-        let covariance = Covariance6::from_diagonal([1.0, 2.0, 3.0, 4.0e-6, 5.0e-6, 6.0e-6])
-            .expect("diagonal covariance");
-        let lines = write_covariance6(&covariance);
-        let map = FieldMap::from_pairs(tokenize(&lines.join("\n")));
-        let recovered = read_covariance6(&map).expect("read covariance");
-
-        assert_eq!(recovered.as_matrix(), covariance.as_matrix());
-    }
+    use crate::astro::covariance::Covariance6;
 
     #[test]
     fn covariance6_units_follow_the_component_kinds() {
@@ -200,17 +116,18 @@ mod tests {
     fn lower_triangle_round_trips_through_covariance6() {
         let covariance = Covariance6::from_diagonal([1.0, 2.0, 3.0, 4.0e-6, 5.0e-6, 6.0e-6])
             .expect("diagonal covariance");
-        let lower = covariance6_lower_triangle(&covariance);
-        let rebuilt = covariance6_from_lower_triangle(&lower).expect("rebuilt covariance");
+        let lower = COVARIANCE6_POSITIONS.map(|(row, col)| covariance.as_matrix()[row][col]);
+        let rebuilt = Covariance6::try_from_matrix(mirror_lower_triangle6(&lower))
+            .expect("rebuilt covariance");
         assert_eq!(rebuilt.as_matrix(), covariance.as_matrix());
     }
 
     #[test]
     fn missing_covariance_key_yields_field_error() {
-        let map = FieldMap::parse("CX_X = 1\n");
+        let map = FieldMap::from_pairs(vec![("CX_X".into(), "1".into())]);
 
         assert_eq!(
-            read_covariance6(&map),
+            read_lower_triangle6(&map),
             Err(FieldError::Missing { field: "CY_X" })
         );
     }

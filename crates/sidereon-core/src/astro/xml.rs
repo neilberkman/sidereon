@@ -29,8 +29,3 @@ pub(crate) fn escape(value: &str) -> String {
         .replace('\'', "&apos;")
         .replace('\r', "&#xD;")
 }
-
-/// Escape an optional string, treating `None` as empty.
-pub(crate) fn escape_opt(value: &Option<String>) -> String {
-    value.as_deref().map(escape).unwrap_or_default()
-}

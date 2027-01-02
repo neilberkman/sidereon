@@ -94,11 +94,6 @@ pub(crate) fn raw_field_from(line: &str, start: usize) -> &str {
     &line[s..]
 }
 
-/// Return an inclusive byte-window slice without panicking on UTF-8 input.
-pub(crate) fn slice_inclusive(line: &str, start: usize, end_inclusive: usize) -> &str {
-    raw_field(line, start, end_inclusive.saturating_add(1))
-}
-
 /// Return the char whose byte offset starts at `index`.
 pub(crate) fn char_at(line: &str, index: usize) -> Option<char> {
     if !line.is_char_boundary(index) {
@@ -110,33 +105,9 @@ pub(crate) fn char_at(line: &str, index: usize) -> Option<char> {
 /// Parse a numeric value with the lenient validator and caller-supplied label.
 ///
 /// This accepts Fortran `D`/`d` exponents, integer-only fields, and leading-dot
-/// fields while rejecting non-finite values. Keep this distinct from
-/// [`reference_float`], which intentionally preserves SGP4 reference behavior.
+/// fields while rejecting non-finite values.
 pub(crate) fn strict_f64(value: &str, field: &'static str) -> Result<f64, FieldError> {
     crate::validate::strict_f64(value, field)
-}
-
-/// Parse a float with SGP4 reference-compatible restrictions.
-///
-/// This strips a leading `+`, handles `-` normally, rejects integer-only input,
-/// and rejects leading-dot or trailing-dot forms. Keep this distinct from
-/// [`strict_f64`], which is the lenient numeric reader.
-pub(crate) fn reference_float(text: &str, field: &'static str) -> Result<f64, FieldError> {
-    let trimmed = text.trim();
-    let normalized = trimmed.strip_prefix('+').unwrap_or(trimmed);
-    if !normalized.contains('.') {
-        return float_parse_error(text, field);
-    }
-    let body = normalized.strip_prefix('-').unwrap_or(normalized);
-    if body.starts_with('.') || body.ends_with('.') {
-        return float_parse_error(text, field);
-    }
-    normalized
-        .parse::<f64>()
-        .map_err(|_| FieldError::FloatParse {
-            field,
-            value: text.to_string(),
-        })
 }
 
 /// Parse a fixed-column Fortran-style float, returning `None` on failure.
@@ -148,13 +119,6 @@ pub(crate) fn fortran_f64(
 ) -> Option<f64> {
     let s = self::field(line, start, end)?;
     strict_f64(s, field).ok()
-}
-
-fn float_parse_error<T>(text: &str, field: &'static str) -> Result<T, FieldError> {
-    Err(FieldError::FloatParse {
-        field,
-        value: text.to_string(),
-    })
 }
 
 #[cfg(test)]
@@ -238,7 +202,6 @@ mod tests {
         assert_eq!(field("a   ", 1, 4), None);
         assert_eq!(raw_field("abc", 8, 10), "");
         assert_eq!(raw_field_from("abc", 8), "");
-        assert_eq!(slice_inclusive("abc", 8, 10), "");
     }
 
     #[test]
@@ -246,33 +209,9 @@ mod tests {
         let line = "é🙂abc";
         assert_eq!(raw_field(line, 1, 7), "é🙂a");
         assert_eq!(field(line, 1, 7), Some("é🙂a"));
-        assert_eq!(slice_inclusive(line, 1, 6), "é🙂a");
         assert_eq!(char_at(line, 1), None);
         assert_eq!(char_at(line, 2), Some('🙂'));
         assert_eq!(char_at(line, 6), Some('a'));
-    }
-
-    #[test]
-    fn reference_float_rejects_reference_invalid_forms() {
-        assert!(matches!(
-            reference_float("5", "value"),
-            Err(FieldError::FloatParse { field: "value", .. })
-        ));
-        assert!(matches!(
-            reference_float(".5", "value"),
-            Err(FieldError::FloatParse { field: "value", .. })
-        ));
-        assert!(matches!(
-            reference_float("5.", "value"),
-            Err(FieldError::FloatParse { field: "value", .. })
-        ));
-    }
-
-    #[test]
-    fn reference_float_accepts_reference_valid_forms() {
-        assert_eq!(reference_float("5.0", "value"), Ok(5.0));
-        assert_eq!(reference_float("-5.0", "value"), Ok(-5.0));
-        assert_eq!(reference_float("+5.0", "value"), Ok(5.0));
     }
 
     #[test]
