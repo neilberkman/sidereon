@@ -27,7 +27,7 @@ exclude = [
     "src/**/tests.rs",
     "src/**/tests/**",
     "src/**/*_tests.rs",
-    "src/test_*.rs",
+    "src/**/test_*.rs",
     "src/measurement_oracle.rs",
     "src/spp/*_certificate.rs",
 ]
