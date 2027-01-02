@@ -4,6 +4,8 @@ All notable changes to `sidereon-core` are documented here.
 
 ## [Unreleased]
 
+## [4.19.0] - 2027-01-02
+
 ### Changed
 
 - `astro::atmosphere::Flags` now stores and prints just the caller's switches. Its former private copies of the derived switches could go stale after an edit. Calculations still use the current `switches` field.
